@@ -134,7 +134,10 @@ let
       $out/src/shared-sandbox-core.ts \
       --replace-fail 'process.execPath' '"${lib.getExe pkgs.unstable.bun}"'
     cp -rL ${
-      nodeModules { packages = lockDependencies "pi-better-background-tasks"; }
+      nodeModules {
+        packages = lockDependencies "pi-better-background-tasks";
+        shallow = [ "pi-better-server" ];
+      }
     } $out/node_modules
   '';
 
