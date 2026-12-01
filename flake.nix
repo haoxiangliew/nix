@@ -32,6 +32,10 @@
       inputs.treefmt-nix.follows = "treefmt-nix";
     };
     helix.url = "github:helix-editor/helix";
+    rex = {
+      url = "https://pkgs.superlogical.com/rex/nix/preview.tar.gz";
+      inputs.nixpkgs.follows = "nixpkgs-unstable";
+    };
     llm-agents.url = "github:numtide/llm-agents.nix";
     nix-index-database = {
       url = "github:nix-community/nix-index-database";
@@ -311,6 +315,7 @@
         extraSpecialArgs = { inherit inputs; };
         modules = [
           inputs.nix-index-database.homeModules.default
+          inputs.rex.homeManagerModules.default
           ./devices/framework.nix
           ./home
           ./home/silverblue.nix

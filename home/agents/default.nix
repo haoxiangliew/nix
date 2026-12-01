@@ -411,11 +411,11 @@ in
               ] (lib.const { enabled = false; });
             };
       }
-      (lib.mkIf pkgs.stdenv.isDarwin {
+      (lib.mkIf (integrations ? rex) {
         activation.reloadRexConfig = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
           reloadRexConfig() {
             local output status=0
-            output=$(run ${lib.getExe rex} --autostart=false config reload 2>&1) || status=$?
+            output=$(run ${lib.getExe integrations.rex} --autostart=false config reload 2>&1) || status=$?
 
             # other connection failures exit 4 too
             if [[ $status -eq 4 &&
@@ -457,11 +457,11 @@ in
       }
     ];
 
-    xdg.configFile."rex" = lib.mkIf pkgs.stdenv.isDarwin {
+    xdg.configFile."rex" = lib.mkIf (integrations ? rex) {
       source = ./rex;
       recursive = true;
     };
-    xdg.configFile."rex/worktree.json" = lib.mkIf pkgs.stdenv.isDarwin {
+    xdg.configFile."rex/worktree.json" = lib.mkIf (integrations ? rex) {
       source = (pkgs.formats.json { }).generate "rex-worktree.json" {
         directory = "~/Developer/.rex/worktrees";
         # the Rex server's PATH has only the system's git
