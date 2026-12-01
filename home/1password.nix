@@ -16,8 +16,15 @@ let
   rexAgentPath = ".ssh/rex-agent.sock";
   rexAgent = "${config.home.homeDirectory}/${rexAgentPath}";
   rexForward = pkgs.writeShellScriptBin "rex-forward" ''
+    server=''${1:?usage: rex-forward SERVER}
+    # Rex keeps a forward in one session. Every session can use its socket.
+    sessions=$(rex -S "$server" ls -q --short=false) || exit
+    [[ -n $sessions ]] || {
+      echo "rex-forward: $server has no sessions" >&2
+      exit 1
+    }
     # The server expands ~ to its own home.
-    exec rex -S "''${1:?usage: rex-forward SERVER}" forward new \
+    exec rex -S "$server" forward new -s "''${sessions%%$'\n'*}" \
       -R ${lib.escapeShellArg "~/${rexAgentPath}:${agentSocket}"}
   '';
 
