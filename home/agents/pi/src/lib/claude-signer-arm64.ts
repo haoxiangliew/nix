@@ -80,6 +80,16 @@ const checksumEnd: Pattern = [[0x91000121, 0xffc003ff]];
 // USHL shift vectors that extract the checksum digits.
 const checksumShifts = [-8n, 0n, -16n, -12n];
 
+// Both checksum shift loads use one ADRP. The USHL and NOP between them don't change its register.
+const sharedChecksumPage: Pattern = [
+  [0x90000000, 0x9f000000], // ADRP
+  [0x3dc00000, 0xffc00000], // LDR Q
+  [0x6ee04400, 0xffe0fc00], // USHL
+  [0xd503201f, 0xffffffff], // NOP
+  [0x3dc00000, 0xffc00000], // LDR Q
+  [0x6ee04400, 0xffe0fc00], // USHL
+];
+
 // ADD x8, x0, #window; CMP x8, x22; CSEL x8, x8, x22, lo.
 const windowPattern: Pattern = [
   [0x91000008, 0xffc003ff],
@@ -97,17 +107,17 @@ function matches(words: readonly number[], index: number, pattern: Pattern): boo
   );
 }
 
-function uniquePattern(words: readonly number[], pattern: Pattern): number {
+function uniquePattern(words: readonly number[], pattern: Pattern, detail?: string): number {
   let found = -1;
 
   for (let index = 0; index <= words.length - pattern.length; index += 1) {
     if (matches(words, index, pattern)) {
-      requireSupported(found === -1);
+      requireSupported(found === -1, detail);
       found = index;
     }
   }
 
-  requireSupported(found !== -1);
+  requireSupported(found !== -1, detail);
 
   return found;
 }
@@ -147,23 +157,43 @@ function calls(words: readonly number[], address: number): number[] {
   );
 }
 
-// Indices of the vector loads whose base address comes from the ADRP right before them.
-function vectorLoads(words: readonly number[]): number[] {
-  return words.flatMap((word, index) => {
-    const page = words[index - 1] ?? 0;
-    const load = masked(word, 0xffc00000) === 0x3dc00000;
+function readVector(image: Arm64MachO, baseAddress: number, load: number): bigint[] {
+  const data = image.slice(baseAddress + immediate(load) * 16, 16);
 
-    return load && isAdrp(page) && (page & 31) === ((word >>> 5) & 31) ? [index] : [];
-  });
+  return [data.readBigInt64LE(0), data.readBigInt64LE(8)];
 }
 
 function vectors(image: Arm64MachO, words: readonly number[], address: number): bigint[][] {
-  return vectorLoads(words).map((index) => {
-    const page = index - 1;
-    const location = pageAddress(address + page * 4, words[page]!) + immediate(words[index]!) * 16;
-    const data = image.slice(location, 16);
+  return words.flatMap((load, index) => {
+    const page = words[index - 1] ?? 0;
 
-    return [data.readBigInt64LE(0), data.readBigInt64LE(8)];
+    if (
+      masked(load, 0xffc00000) !== 0x3dc00000 ||
+      !isAdrp(page) ||
+      (page & 31) !== ((load >>> 5) & 31)
+    ) {
+      return [];
+    }
+
+    return [readVector(image, pageAddress(address + (index - 1) * 4, page), load)];
+  });
+}
+
+function readChecksumShifts(image: Arm64MachO, { address, words }: Block): bigint[] {
+  const index = uniquePattern(words, sharedChecksumPage, "ARM64 checksum shifts");
+  const page = words[index]!;
+  const base = page & 31;
+  const baseAddress = pageAddress(address + index * 4, page);
+
+  return [index + 1, index + 4].flatMap((loadIndex) => {
+    const load = words[loadIndex]!;
+    const shift = words[loadIndex + 1]!;
+    requireSupported(
+      base !== 31 && ((load >>> 5) & 31) === base && ((shift >>> 16) & 31) === (load & 31),
+      "ARM64 checksum shifts",
+    );
+
+    return readVector(image, baseAddress, load);
   });
 }
 
@@ -386,14 +416,14 @@ function windowLimit(block: Block, placeholder: Buffer): number {
 }
 
 function checksumLayout(image: Arm64MachO, block: Block, placeholder: Buffer) {
-  const { words, address } = block;
+  const { words } = block;
   const checksumOffset = immediate(words[uniquePattern(words, checksumStart)]!);
   const checksumDigits = immediate(words[uniquePattern(words, checksumEnd)]!) - checksumOffset;
-  const shifts = vectors(image, words, address).flat();
+  const shifts = readChecksumShifts(image, block);
 
   requireSupported(
-    shifts.length === checksumShifts.length &&
-      shifts.every((value, index) => value === checksumShifts[index]),
+    shifts.every((value, index) => value === checksumShifts[index]),
+    "ARM64 checksum shifts",
   );
 
   const checksumBits = Number(-shifts[2]!) + 4;

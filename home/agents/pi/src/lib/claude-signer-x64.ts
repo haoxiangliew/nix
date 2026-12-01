@@ -601,8 +601,8 @@ function byteStore(
   );
 }
 
-// The path uses low-byte registers for repeated characters. Decode only its construction
-// and length guard, not the unrelated code after it.
+// Checks that the code at address stores the request path byte by byte and ends in the
+// length guard, the JBE that skips the signer.
 function isSignerStart(image: X64Elf, address: number, seed: Seed): boolean {
   const prefix = decodeX64(
     image.code(address, seed.address - address),
@@ -610,7 +610,7 @@ function isSignerStart(image: X64Elf, address: number, seed: Seed): boolean {
     (instruction) => instruction.flow === FlowControl.ConditionalBranch,
   );
 
-  if (prefix === undefined) {
+  if (prefix === undefined || prefix.at(-1)?.mnemonic !== Mnemonic.Jbe) {
     return false;
   }
 
@@ -635,12 +635,13 @@ function signerStarts(image: X64Elf, seed: Seed): number[] {
   const bytes = image.code(lower, seed.address - lower);
   const starts: number[] = [];
 
-  // MOV AL, '/' starts the path construction. This only filters candidates;
+  // The path starts with MOV byte ptr [rbp + disp32], '/'. This only filters candidates.
   // isSignerStart checks every byte.
-  for (let index = 0; index < bytes.length; index += 1) {
+  for (let index = 0; index + 6 < bytes.length; index += 1) {
     if (
-      bytes[index] === 0xb0 &&
-      bytes[index + 1] === requestPath[0] &&
+      bytes[index] === 0xc6 &&
+      bytes[index + 1] === 0x85 &&
+      bytes[index + 6] === requestPath[0] &&
       isSignerStart(image, lower + index, seed)
     ) {
       starts.push(lower + index);
@@ -667,8 +668,7 @@ function findSeed(image: X64Elf): { seed: Seed; start: number } {
   return candidates[0]!;
 }
 
-// The path guard jumps over unrelated code into the signer. Decode reachable instructions
-// until the signer jumps to exit, the instruction after the guard.
+// The signer starts after the length guard and ends at the guard's target.
 function signerBlock(image: X64Elf, seed: Seed, address: number): Instruction[] {
   const head = requireCode(
     decodeX64(
@@ -679,12 +679,16 @@ function signerBlock(image: X64Elf, seed: Seed, address: number): Instruction[] 
   );
 
   const guard = head.at(-1)!;
-  const entry = guard.operands[0];
+  const exit = guard.operands[0];
   requireSupported(
-    entry?.kind === "branch" && entry.address > guard.next && entry.address < seed.address,
+    exit?.kind === "branch" &&
+      guard.next < seed.address &&
+      seed.address < exit.address &&
+      exit.address - address <= limits.signerBytes,
+    "x64 length guard",
   );
-  const code = [...head, ...reachableCode(image, entry.address, guard.next, seed)];
-  requireBranchTargets(image, code, guard.next);
+  const code = [...head, ...reachableCode(image, guard.next, exit.address, seed)];
+  requireBranchTargets(image, code, exit.address);
 
   return code;
 }
@@ -706,48 +710,33 @@ function successors(instruction: Instruction): number[] {
   return [instruction.next];
 }
 
-// Decodes in address order and stops after the first JMP to exit past the seed.
-// Branch targets past that JMP aren't decoded.
+// Decodes the instructions reachable from entry that lie before exit. Skips branch targets
+// outside that range.
 function reachableCode(image: X64Elf, entry: number, exit: number, seed: Seed): Instruction[] {
-  const bound = Math.min(
-    seed.address + limits.signerBytes,
-    image.text.address + image.text.fileSize,
-  );
-
+  requireSupported(exit < image.text.address + image.text.fileSize);
   const pending = new Set([entry]);
   const decoded = new Map<number, Instruction>();
-  let end: number | undefined;
 
   while (pending.size > 0) {
     const current = Math.min(...pending);
     pending.delete(current);
 
-    if (current < entry || current >= (end ?? bound) || decoded.has(current)) {
+    if (current < entry || current >= exit || decoded.has(current)) {
       continue;
     }
 
     const [instruction] = requireCode(
-      decodeX64(image.code(current, Math.min(15, bound - current)), current, () => true),
+      decodeX64(image.code(current, Math.min(15, exit - current)), current, () => true),
     );
 
     requireSupported(instruction !== undefined);
     requireSupported(decoded.size < 1024);
     decoded.set(current, instruction);
-    const next = successors(instruction);
-    next.forEach((address) => pending.add(address));
-
-    if (
-      instruction.flow === FlowControl.UnconditionalBranch &&
-      next[0] === exit &&
-      current > seed.address
-    ) {
-      end = instruction.next;
-    }
+    successors(instruction).forEach((address) => pending.add(address));
   }
 
   const body = [...decoded.values()].toSorted((left, right) => left.address - right.address);
-  requireSupported(end !== undefined);
-  requireSupported(body.at(-1)?.next === end);
+  requireSupported(body.at(-1)?.next === exit);
   requireSupported(decoded.has(seed.address));
   requireSupported(
     body.every((instruction, index) => index === 0 || body[index - 1]!.next <= instruction.address),
