@@ -465,6 +465,11 @@ function inSession(pane: string): string[] {
   return ["-s", pane];
 }
 
+// --interactive applies the user's shell setup, such as direnv, to the command.
+function commandArgs(command: string[]): string[] {
+  return command.length === 0 ? [] : ["--interactive", "--", ...command];
+}
+
 // Agents under their session and tab, pi's session first.
 function agentTree(
   rows: { pane: Pane; line: string }[],
@@ -894,8 +899,7 @@ export default function (pi: ExtensionAPI) {
     signal: AbortSignal | undefined,
   ): Promise<{ session: string; pane: string }> {
     const window = name === undefined ? [] : ["--window", name];
-    const argv = command.length === 0 ? [] : ["--", ...command];
-    const args = ["new", sessionLabel, ...window, "-c", cwd, "--json", ...argv];
+    const args = ["new", sessionLabel, ...window, "-c", cwd, "--json", ...commandArgs(command)];
     const created = await rexJson(pi, NewSession, args, REX_TIMEOUT_MS, signal);
     const [first] = created.initial_windows;
 
@@ -1048,7 +1052,7 @@ export default function (pi: ExtensionAPI) {
     command: string[],
     signal: AbortSignal | undefined,
   ): Promise<Placed> {
-    const argv = command.length === 0 ? [] : ["--", ...command];
+    const argv = commandArgs(command);
 
     return placement === "tab"
       ? {

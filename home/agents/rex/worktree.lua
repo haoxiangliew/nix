@@ -309,6 +309,8 @@ local function pane(worktree, args)
 
   if args.command ~= nil then
     options.command = args.command
+    -- Applies the user's shell setup, such as direnv, to the command.
+    options.interactive = true
   end
 
   return { block = { flavor = SHELL, label = args.label, options = options } }

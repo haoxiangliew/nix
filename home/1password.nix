@@ -12,10 +12,6 @@ let
     haoxiangliew@gmail.com ${signingPublicKey}
   '';
 
-  # Tailscale deletes a forwarded socket when its SSH session ends, so `-S`
-  # fails on a stale link.
-  forwardedAgent = "${config.home.homeDirectory}/.ssh/forwarded-agent.sock";
-
   # Exits 0 if nobody here can approve a prompt, 1 if someone can, and 2 on
   # error. On macOS, awake turns the display off when the lid closes, which
   # locks the screen, so there is no lid check.
@@ -53,36 +49,50 @@ let
         exit 1
       '';
 
-  # A local terminal, unlike a Rex pane, means someone is here.
-  agentChoice = pkgs.writeShellScript "ssh-agent-choice" ''
-    set -o pipefail
-    choice=local socket=${lib.escapeShellArg agentSocket}
-    if [[ -n ''${SSH_CONNECTION-} && -S ''${SSH_AUTH_SOCK-} ]]; then
-      choice=session socket=$SSH_AUTH_SOCK
-    elif [[ ''${1-} == session ]]; then
-      exit 1
-    elif [[ -n ''${REX_BLOCK-} && -S ${lib.escapeShellArg forwardedAgent} ]]; then
-      (
-        ${nobodyAtConsole}
-      )
-      case $? in
-        0) choice=forwarded socket=${lib.escapeShellArg forwardedAgent} ;;
-        1) ;;
-        *) choice=error ;;
-      esac
-    fi
-    if (($#)); then
-      [[ $1 == "$choice" ]]
-    elif [[ $choice == error ]]; then
-      exit 2
-    else
-      printf '%s\n' "$socket"
-    fi
-  '';
+  # A Rex pane's SSH_AUTH_SOCK leads to the agent that `rex forward ssh-agent`
+  # forwards, or else to the Rex server's own agent. The pane uses that agent
+  # when nobody is here and the agent lists `key`. "" matches any key. A local
+  # terminal, unlike a Rex pane, means someone is here. REX_BLOCK comes first
+  # because a Rex server started over SSH passes SSH_CONNECTION to its panes.
+  agentChoiceFor =
+    key:
+    pkgs.writeShellScript "ssh-agent-choice" ''
+      set -o pipefail
+      choice=local socket=${lib.escapeShellArg agentSocket}
+      if [[ -n ''${REX_BLOCK-} && -S ''${SSH_AUTH_SOCK-} ]]; then
+        (
+          ${nobodyAtConsole}
+        )
+        case $? in
+          0)
+            # A killed forward doesn't answer, and ssh-add fails when the agent
+            # has no keys. ssh asks about `terminal` first and keeps the first
+            # agent it gets, so `local` doesn't ask the agent again.
+            if [[ ''${1-} != local ]] &&
+              listed=$(${lib.getExe' pkgs.coreutils "timeout"} 2 ${lib.getExe' pkgs.openssh "ssh-add"} -L 2>/dev/null) &&
+              [[ $listed == *${lib.escapeShellArg key}* ]]; then
+              choice=terminal socket=$SSH_AUTH_SOCK
+            fi
+            ;;
+          1) ;;
+          *) choice=error ;;
+        esac
+      elif [[ -n ''${SSH_CONNECTION-} && -S ''${SSH_AUTH_SOCK-} ]]; then
+        choice=terminal socket=$SSH_AUTH_SOCK
+      fi
+      if (($#)); then
+        [[ $1 == "$choice" ]]
+      elif [[ $choice == error ]]; then
+        exit 2
+      else
+        printf '%s\n' "$socket"
+      fi
+    '';
+  agentChoice = agentChoiceFor "";
 
   # op-ssh-sign ignores SSH_AUTH_SOCK and always asks the local 1Password.
   agentSigner = pkgs.writeShellScript "ssh-keygen-agent" ''
-    socket=$(${agentChoice}) || exit
+    socket=$(${agentChoiceFor signingPublicKey}) || exit
     SSH_AUTH_SOCK=$socket exec ${lib.getExe' pkgs.openssh "ssh-keygen"} "$@"
   '';
 in
@@ -94,39 +104,21 @@ in
   };
 
   config = {
+    # `rex forward ssh-agent` reaches a pane through the SSH_AUTH_SOCK Rex gives
+    # it, so a Rex pane keeps that socket.
     home.sessionVariablesExtra = ''
-      if [ -z "''${SSH_CONNECTION:-}" ]; then
+      if [ -z "''${SSH_CONNECTION:-}" ] && [ -z "''${REX_BLOCK:-}" ]; then
         export SSH_AUTH_SOCK=${lib.escapeShellArg agentSocket}
       fi
-    '';
-
-    # Rex panes don't inherit an SSH session's SSH_AUTH_SOCK, so they use the
-    # link. Relinking at each prompt returns it to a session that is still open
-    # after a newer one closes. Outside SSH, choosing before each command
-    # catches a screen that locked while the prompt waited.
-    programs.fish.interactiveShellInit = ''
-      if set -q SSH_CONNECTION
-          function __ssh_agent_relink --on-event fish_prompt
-              test -S "$SSH_AUTH_SOCK"; and ln -sfn "$SSH_AUTH_SOCK" ${lib.escapeShellArg forwardedAgent}
-          end
-      else
-          function __ssh_agent_choose --on-event fish_preexec
-              set -l socket (${agentChoice}); and set -gx SSH_AUTH_SOCK $socket; or set -e SSH_AUTH_SOCK
-          end
-      end
     '';
 
     programs = {
       ssh = {
         enableDefaultConfig = false;
         settings = {
-          session-agent = lib.hm.dag.entryBefore [ "forwarded-agent" ] {
-            header = "Match exec \"${agentChoice} session\"";
+          terminal-agent = lib.hm.dag.entryBefore [ "local-agent" ] {
+            header = "Match exec \"${agentChoice} terminal\"";
             IdentityAgent = "SSH_AUTH_SOCK";
-          };
-          forwarded-agent = lib.hm.dag.entryBefore [ "local-agent" ] {
-            header = "Match exec \"${agentChoice} forwarded\"";
-            IdentityAgent = "\"${forwardedAgent}\"";
           };
           local-agent = {
             header = "Match exec \"${agentChoice} local\"";

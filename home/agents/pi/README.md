@@ -161,7 +161,7 @@ In [Rex](https://www.superlogical.com/rex), gives pi tools to run agents and com
 - After a prompt, pi gets a message when the agent is done, idle, blocked, or failed, as in herdr.
 - The tools reach every session. Name another session's pane as `session/name` or by block ID. A `session` label that no session has creates that session.
 - `rex_focus` switches to another session only with Remote Control on in the Rex app's settings.
-- `rex_start` runs the agent as the pane's command, so the pane closes when the agent exits. `rex_run` types its command into a shell, so your shell setup, such as direnv, applies.
+- `rex_start` runs the agent as the pane's command, so the pane closes when the agent exits. `rex_run` types its command into a shell, so the pane stays open at a prompt. Your shell setup, such as direnv, applies to both.
 
 Rex has no worktrees, so [`home/agents/rex/worktree.lua`](../rex/worktree.lua) adds them. New worktrees go in `<directory>/<repository>/<branch>`. `directory` comes from `~/.config/rex/worktree.json`, which `home/agents/default.nix` sets to `~/Developer/.rex/worktrees`. The file also adds a Worktrees category to Rex's command palette. Run the actions outside the palette with `rex do ~/.config/rex/worktree.lua --action NAME`.
 
