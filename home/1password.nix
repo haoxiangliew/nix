@@ -79,6 +79,9 @@ let
         listed=$(SSH_AUTH_SOCK=$1 ${lib.getExe' pkgs.coreutils "timeout"} 2 ${lib.getExe' pkgs.openssh "ssh-add"} -L 2>/dev/null) &&
         [[ $listed == *${lib.escapeShellArg signingPublicKey}* ]]
     }
+    is_local() {
+      [[ $1 -ef ${lib.escapeShellArg agentSocket} ]]
+    }
     if [[ -n ''${REX_BLOCK-} ]]; then
       (
         ${nobodyAtConsole}
@@ -88,7 +91,8 @@ let
           # ssh asks about each agent in Match order and keeps the first it
           # gets, so a question checks only its own agent. Without an
           # argument, both are checked.
-          if [[ ''${1-terminal} == terminal ]] && lists_key "''${SSH_AUTH_SOCK-}"; then
+          # Nobody is here to approve a local 1Password prompt.
+          if [[ ''${1-terminal} == terminal ]] && ! is_local "''${SSH_AUTH_SOCK-}" && lists_key "''${SSH_AUTH_SOCK-}"; then
             choice=terminal socket=$SSH_AUTH_SOCK
           elif [[ ''${1-forwarded} == forwarded ]] && lists_key ${lib.escapeShellArg rexAgent}; then
             choice=forwarded socket=${lib.escapeShellArg rexAgent}
