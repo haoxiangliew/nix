@@ -12,6 +12,10 @@ let
     haoxiangliew@gmail.com ${signingPublicKey}
   '';
 
+  # Another machine forwards its 1Password to every Rex session here with
+  # `rex -S <this machine> forward new -R '~/.ssh/rex-agent.sock':<its 1Password socket>`.
+  rexAgent = "${config.home.homeDirectory}/.ssh/rex-agent.sock";
+
   # Exits 0 if nobody here can approve a prompt, 1 if someone can, and 2 on
   # error. On macOS, awake turns the display off when the lid closes, which
   # locks the screen, so there is no lid check.
@@ -50,28 +54,36 @@ let
       '';
 
   # A Rex pane's SSH_AUTH_SOCK leads to the agent that `rex forward ssh-agent`
-  # forwards, or else to the Rex server's own agent. The pane uses that agent
-  # when nobody is here and the agent lists `key`. "" matches any key. A local
-  # terminal, unlike a Rex pane, means someone is here. REX_BLOCK comes first
-  # because a Rex server started over SSH passes SSH_CONNECTION to its panes.
+  # forwards, or else to the Rex server's own agent. When nobody is here, a Rex
+  # pane uses that agent or rexAgent, whichever lists `key` first. "" matches
+  # any key. A local terminal, unlike a Rex pane, means someone is here.
+  # REX_BLOCK comes first because a Rex server started over SSH passes
+  # SSH_CONNECTION to its panes.
   agentChoiceFor =
     key:
     pkgs.writeShellScript "ssh-agent-choice" ''
       set -o pipefail
       choice=local socket=${lib.escapeShellArg agentSocket}
-      if [[ -n ''${REX_BLOCK-} && -S ''${SSH_AUTH_SOCK-} ]]; then
+      # A killed forward doesn't answer, and ssh-add fails when the agent has
+      # no keys.
+      lists_key() {
+        [[ -S $1 ]] &&
+          listed=$(SSH_AUTH_SOCK=$1 ${lib.getExe' pkgs.coreutils "timeout"} 2 ${lib.getExe' pkgs.openssh "ssh-add"} -L 2>/dev/null) &&
+          [[ $listed == *${lib.escapeShellArg key}* ]]
+      }
+      if [[ -n ''${REX_BLOCK-} ]]; then
         (
           ${nobodyAtConsole}
         )
         case $? in
           0)
-            # A killed forward doesn't answer, and ssh-add fails when the agent
-            # has no keys. ssh asks about `terminal` first and keeps the first
-            # agent it gets, so `local` doesn't ask the agent again.
-            if [[ ''${1-} != local ]] &&
-              listed=$(${lib.getExe' pkgs.coreutils "timeout"} 2 ${lib.getExe' pkgs.openssh "ssh-add"} -L 2>/dev/null) &&
-              [[ $listed == *${lib.escapeShellArg key}* ]]; then
+            # ssh asks about each agent in Match order and keeps the first it
+            # gets, so a question checks only its own agent. Without an
+            # argument, both are checked.
+            if [[ ''${1-terminal} == terminal ]] && lists_key "''${SSH_AUTH_SOCK-}"; then
               choice=terminal socket=$SSH_AUTH_SOCK
+            elif [[ ''${1-forwarded} == forwarded ]] && lists_key ${lib.escapeShellArg rexAgent}; then
+              choice=forwarded socket=${lib.escapeShellArg rexAgent}
             fi
             ;;
           1) ;;
@@ -116,9 +128,14 @@ in
       ssh = {
         enableDefaultConfig = false;
         settings = {
-          terminal-agent = lib.hm.dag.entryBefore [ "local-agent" ] {
+          terminal-agent = lib.hm.dag.entryBefore [ "forwarded-agent" ] {
             header = "Match exec \"${agentChoice} terminal\"";
             IdentityAgent = "SSH_AUTH_SOCK";
+            Tag = "terminal-agent-selected";
+          };
+          forwarded-agent = lib.hm.dag.entryBefore [ "local-agent" ] {
+            header = "Match !tagged terminal-agent-selected exec \"${agentChoice} forwarded\"";
+            IdentityAgent = "\"${rexAgent}\"";
           };
           local-agent = {
             header = "Match exec \"${agentChoice} local\"";
