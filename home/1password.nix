@@ -12,9 +12,14 @@ let
     haoxiangliew@gmail.com ${signingPublicKey}
   '';
 
-  # Another machine forwards its 1Password to every Rex session here with
-  # `rex -S <this machine> forward new -R '~/.ssh/rex-agent.sock':<its 1Password socket>`.
-  rexAgent = "${config.home.homeDirectory}/.ssh/rex-agent.sock";
+  # Another machine's rex-forward connects this socket to its 1Password.
+  rexAgentPath = ".ssh/rex-agent.sock";
+  rexAgent = "${config.home.homeDirectory}/${rexAgentPath}";
+  rexForward = pkgs.writeShellScriptBin "rex-forward" ''
+    # The server expands ~ to its own home.
+    exec rex -S "''${1:?usage: rex-forward SERVER}" forward new \
+      -R ${lib.escapeShellArg "~/${rexAgentPath}:${agentSocket}"}
+  '';
 
   # Exits 0 if nobody here can approve a prompt, 1 if someone can, and 2 on
   # error. On macOS, awake turns the display off when the lid closes, which
@@ -116,6 +121,8 @@ in
   };
 
   config = {
+    home.packages = lib.optional pkgs.stdenv.isDarwin rexForward;
+
     # `rex forward ssh-agent` reaches a pane through the SSH_AUTH_SOCK Rex gives
     # it, so a Rex pane keeps that socket.
     home.sessionVariablesExtra = ''
