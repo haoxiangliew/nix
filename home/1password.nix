@@ -66,57 +66,52 @@ let
       '';
 
   # A Rex pane's SSH_AUTH_SOCK leads to the agent that `rex forward ssh-agent`
-  # forwards, or else to the Rex server's own agent. When nobody is here, a Rex
-  # pane uses that agent or rexAgent, whichever lists `key` first. "" matches
-  # any key. A local terminal, unlike a Rex pane, means someone is here.
-  # REX_BLOCK comes first because a Rex server started over SSH passes
-  # SSH_CONNECTION to its panes.
-  agentChoiceFor =
-    key:
-    pkgs.writeShellScript "ssh-agent-choice" ''
-      set -o pipefail
-      choice=local socket=${lib.escapeShellArg agentSocket}
-      # A killed forward doesn't answer, and ssh-add fails when the agent has
-      # no keys.
-      lists_key() {
-        [[ -S $1 ]] &&
-          listed=$(SSH_AUTH_SOCK=$1 ${lib.getExe' pkgs.coreutils "timeout"} 2 ${lib.getExe' pkgs.openssh "ssh-add"} -L 2>/dev/null) &&
-          [[ $listed == *${lib.escapeShellArg key}* ]]
-      }
-      if [[ -n ''${REX_BLOCK-} ]]; then
-        (
-          ${nobodyAtConsole}
-        )
-        case $? in
-          0)
-            # ssh asks about each agent in Match order and keeps the first it
-            # gets, so a question checks only its own agent. Without an
-            # argument, both are checked.
-            if [[ ''${1-terminal} == terminal ]] && lists_key "''${SSH_AUTH_SOCK-}"; then
-              choice=terminal socket=$SSH_AUTH_SOCK
-            elif [[ ''${1-forwarded} == forwarded ]] && lists_key ${lib.escapeShellArg rexAgent}; then
-              choice=forwarded socket=${lib.escapeShellArg rexAgent}
-            fi
-            ;;
-          1) ;;
-          *) choice=error ;;
-        esac
-      elif [[ -n ''${SSH_CONNECTION-} && -S ''${SSH_AUTH_SOCK-} ]]; then
-        choice=terminal socket=$SSH_AUTH_SOCK
-      fi
-      if (($#)); then
-        [[ $1 == "$choice" ]]
-      elif [[ $choice == error ]]; then
-        exit 2
-      else
-        printf '%s\n' "$socket"
-      fi
-    '';
-  agentChoice = agentChoiceFor "";
+  # forwards, or else to the Rex server's own agent. That agent can hold other
+  # keys, so an agent has to list the signing key. A local terminal, unlike a
+  # Rex pane, means someone is here. REX_BLOCK comes first because a Rex server
+  # started over SSH passes SSH_CONNECTION to its panes.
+  agentChoice = pkgs.writeShellScript "ssh-agent-choice" ''
+    set -o pipefail
+    choice=local socket=${lib.escapeShellArg agentSocket}
+    # A killed forward doesn't answer.
+    lists_key() {
+      [[ -S $1 ]] &&
+        listed=$(SSH_AUTH_SOCK=$1 ${lib.getExe' pkgs.coreutils "timeout"} 2 ${lib.getExe' pkgs.openssh "ssh-add"} -L 2>/dev/null) &&
+        [[ $listed == *${lib.escapeShellArg signingPublicKey}* ]]
+    }
+    if [[ -n ''${REX_BLOCK-} ]]; then
+      (
+        ${nobodyAtConsole}
+      )
+      case $? in
+        0)
+          # ssh asks about each agent in Match order and keeps the first it
+          # gets, so a question checks only its own agent. Without an
+          # argument, both are checked.
+          if [[ ''${1-terminal} == terminal ]] && lists_key "''${SSH_AUTH_SOCK-}"; then
+            choice=terminal socket=$SSH_AUTH_SOCK
+          elif [[ ''${1-forwarded} == forwarded ]] && lists_key ${lib.escapeShellArg rexAgent}; then
+            choice=forwarded socket=${lib.escapeShellArg rexAgent}
+          fi
+          ;;
+        1) ;;
+        *) choice=error ;;
+      esac
+    elif [[ -n ''${SSH_CONNECTION-} && -S ''${SSH_AUTH_SOCK-} ]]; then
+      choice=terminal socket=$SSH_AUTH_SOCK
+    fi
+    if (($#)); then
+      [[ $1 == "$choice" ]]
+    elif [[ $choice == error ]]; then
+      exit 2
+    else
+      printf '%s\n' "$socket"
+    fi
+  '';
 
   # op-ssh-sign ignores SSH_AUTH_SOCK and always asks the local 1Password.
   agentSigner = pkgs.writeShellScript "ssh-keygen-agent" ''
-    socket=$(${agentChoiceFor signingPublicKey}) || exit
+    socket=$(${agentChoice}) || exit
     SSH_AUTH_SOCK=$socket exec ${lib.getExe' pkgs.openssh "ssh-keygen"} "$@"
   '';
 in
