@@ -1,12 +1,11 @@
-{ ... }:
+{ lib, ... }:
 
 {
   home = {
     username = "haoxiangliew";
     stateVersion = "26.05";
+    activation.rexLingerNotice = lib.mkForce (lib.hm.dag.entryAnywhere "");
   };
   services.tailscale-user.hostname = "hx-framework-user";
-
-  # Clients reach it over Tailscale SSH: ssh://haoxiangliew@hx-framework-user
   services.rex.enable = true;
 }
