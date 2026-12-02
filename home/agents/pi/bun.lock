@@ -5,7 +5,7 @@
     "": {
       "name": "pi-extensions",
       "dependencies": {
-        "@gotgenes/pi-permission-system": "46.1.0",
+        "@gotgenes/pi-permission-system": "46.1.1",
         "@gotgenes/pi-subagents": "26.0.2",
         "acorn": "8.19.0",
         "iced-x86": "1.22.0",
@@ -139,7 +139,7 @@
 
     "@google/genai": ["@google/genai@3.6.1", "", { "dependencies": { "google-auth-library": "^10.3.0", "p-retry": "^4.6.2", "protobufjs": "^7.6.5", "ws": "^8.21.0" }, "peerDependencies": { "@modelcontextprotocol/sdk": "^1.25.2" }, "optionalPeers": ["@modelcontextprotocol/sdk"] }, "sha512-DQIkZkl+VoZc+RUSaJ41vRuywjQDpP0t/oUf5/ddQhNW6JsPjVULW2EgHmuJ1mrr6ACtrmUdPlqtNXF1yfKySg=="],
 
-    "@gotgenes/pi-permission-system": ["@gotgenes/pi-permission-system@46.1.0", "", { "dependencies": { "jsonc-parser": "^3.3.1", "tree-sitter-bash": "^0.25.1", "web-tree-sitter": "^0.26.9", "zod": "^4.6.7" }, "peerDependencies": { "@earendil-works/pi-coding-agent": ">=1.0.0", "@earendil-works/pi-tui": ">=1.0.0" } }, "sha512-BsHAXlDHMqwFT9ydeekYxfOtIJVv7Cm9yJ3D+ji9oBNTdRd6M9bwET2YRDjC/CD+9EUx18lbq5fljCr3Bwh4LQ=="],
+    "@gotgenes/pi-permission-system": ["@gotgenes/pi-permission-system@46.1.1", "", { "dependencies": { "jsonc-parser": "^3.3.1", "tree-sitter-bash": "^0.25.1", "web-tree-sitter": "^0.26.9", "zod": "^4.6.7" }, "peerDependencies": { "@earendil-works/pi-coding-agent": ">=1.0.0", "@earendil-works/pi-tui": ">=1.0.0" } }, "sha512-BzS7jFHKweO32FMXbXBI4OPVaK3CsiaECorxVViijIQstXtx8rHhzN2jrmxdpt7xMBi6UJhacBepDZrggjxqDQ=="],
 
     "@gotgenes/pi-subagents": ["@gotgenes/pi-subagents@26.0.2", "", { "peerDependencies": { "@earendil-works/pi-ai": ">=1.0.0", "@earendil-works/pi-coding-agent": ">=1.0.0", "@earendil-works/pi-tui": ">=1.0.0", "typebox": "*" } }, "sha512-KpHVcVVSHddxsP0rfhNHaXjGOamA8S3jFhbL2pvIWim+51Q8dG5JQIdQOvsth35E+QEgfJg2qABhuE56rTHwVw=="],
 

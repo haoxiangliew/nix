@@ -10,7 +10,7 @@
     "taze": "taze"
   },
   "dependencies": {
-    "@gotgenes/pi-permission-system": "46.1.0",
+    "@gotgenes/pi-permission-system": "46.1.1",
     "@gotgenes/pi-subagents": "26.0.2",
     "acorn": "8.19.0",
     "iced-x86": "1.22.0"
