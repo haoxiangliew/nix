@@ -13,7 +13,7 @@ import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 
 import { multiplexer } from "./lib/multiplexer.ts";
-import { describePending, pendingWork } from "./lib/pending-work.ts";
+import { describePending, pendingWork, type PendingWork } from "./lib/pending-work.ts";
 import { loadOrReport } from "./lib/settings.ts";
 
 const Config = Type.Object(
@@ -39,11 +39,10 @@ const paneId = multiplexer === "herdr" ? process.env.HERDR_PANE_ID : undefined;
 // one is open, this reports pi as blocked in place of pi's own reports. When it closes, this writes
 // pi's latest report again, since pi only reports changes.
 //
-// pi also reports done when a run ends, even if a background task, a subagent, or an agent in
-// another pane will start the next run when it finishes. An agent that watches this one would take
-// that for the end of the task, so this reports working in place of that done, until the work
-// ends or a run starts. It reports only after pi has, so pi's support check and PI_PROGRAM_STATUS
-// still apply.
+// pi also reports done while work that starts the next run is pending, which pending-work.ts
+// counts. An agent that watches this one would take that for the end of the task, so this reports
+// working in place of that done, until the work ends or a run starts. It reports only after pi
+// has, so pi's support check and PI_PROGRAM_STATUS still apply.
 const reportsStatus = multiplexer === "rex";
 
 // How pi's reports on its own record start. They have no `id`.
@@ -52,6 +51,9 @@ const REPORT_PREFIX = "\u001B]7501;state=";
 // How often a session that waits on pending work checks whether the work ended without starting a
 // run, as when the user stops a task.
 const PENDING_CHECK_MS = 2000;
+
+// `ps` timeouts in a row before Rex shows the session as failed.
+const MAX_TIMED_OUT_CHECKS = 5;
 
 // pi's latest report, which this writes again when the dialog closes or the pending work ends.
 let piReport: string | undefined;
@@ -62,6 +64,8 @@ let blockedReport: string | undefined;
 let pendingReport: string | undefined;
 
 let pendingTimer: ReturnType<typeof setInterval> | undefined;
+
+let timedOutChecks = 0;
 
 // The session that owns the terminal, whose pending work counts.
 let owner: { session: string; subagents: SubagentsService | undefined } | undefined;
@@ -74,7 +78,7 @@ let unwatch: (() => void) | undefined;
 // Sends "Ready for input" for the run that settled, unless it already did. Unset during a run.
 let notifyReady: (() => void) | undefined;
 
-function report(state: "working" | "blocked", message: string): string {
+function report(state: "working" | "blocked" | "error", message: string): string {
   return `${REPORT_PREFIX}${state}:app=pi:msg=${Buffer.from(message).toString("base64")}\u001B\\`;
 }
 
@@ -87,6 +91,47 @@ function stopPendingChecks(): void {
   clearInterval(pendingTimer);
   pendingTimer = undefined;
   pendingReport = undefined;
+  timedOutChecks = 0;
+}
+
+// The check runs on a timer and inside stdout.write, where a `ps` timeout would end pi.
+function currentWork(
+  session: string,
+  subagents: SubagentsService | undefined,
+): PendingWork | "unknown" | undefined {
+  try {
+    return pendingWork(session, subagents);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ETIMEDOUT") {
+      return "unknown";
+    }
+
+    throw error;
+  }
+}
+
+function keepChecking(): void {
+  if (pendingTimer === undefined) {
+    pendingTimer = setInterval(recheckPending, PENDING_CHECK_MS);
+    pendingTimer.unref();
+  }
+}
+
+// Unknown work isn't done, so the session stays working. The failed report stands until pi's next
+// report.
+function waitOnUnknown(): void {
+  timedOutChecks++;
+
+  if (timedOutChecks >= MAX_TIMED_OUT_CHECKS) {
+    pendingReport = report("error", "Can't check for pending work: ps timed out");
+    clearInterval(pendingTimer);
+    pendingTimer = undefined;
+
+    return;
+  }
+
+  pendingReport ??= report("working", "Checking for pending work");
+  keepChecking();
 }
 
 // Only a run that pi reports as done can wait on pending work. After Esc or an error, pi's own
@@ -95,7 +140,7 @@ function checkPending(): void {
   const done = piReport?.startsWith(`${REPORT_PREFIX}done`) === true;
 
   const work =
-    owner !== undefined && done ? pendingWork(owner.session, owner.subagents) : undefined;
+    owner !== undefined && done ? currentWork(owner.session, owner.subagents) : undefined;
 
   if (work === undefined) {
     stopPendingChecks();
@@ -103,12 +148,15 @@ function checkPending(): void {
     return;
   }
 
-  pendingReport = report("working", describePending(work));
+  if (work === "unknown") {
+    waitOnUnknown();
 
-  if (pendingTimer === undefined) {
-    pendingTimer = setInterval(recheckPending, PENDING_CHECK_MS);
-    pendingTimer.unref();
+    return;
   }
+
+  timedOutChecks = 0;
+  pendingReport = report("working", describePending(work));
+  keepChecking();
 }
 
 function recheckPending(): void {

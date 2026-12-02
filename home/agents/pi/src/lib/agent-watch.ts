@@ -25,6 +25,10 @@ export const STALL_MS = 5000;
 // How long keys get to take effect before the tool reads the agent's state.
 export const KEYS_SETTLE_MS = 2000;
 
+// An agent can report done a moment before its next run starts, so a finish counts only after
+// this long without an event.
+const SETTLE_GRACE_MS = 3000;
+
 // How often the wait after a slash command checks whether the agent started working.
 const WORK_CHECK_MS = 100;
 
@@ -84,6 +88,8 @@ interface Watch {
   sending: boolean;
   // Started working again during the send, after settling, so that work is this prompt's.
   restarted: boolean;
+  // The call in progress returns the agent's state, so a message would repeat it.
+  quiet: boolean;
   status: string;
   since: number;
   // Changes each time the watch is armed, so a stall check from an earlier arm leaves a newer one
@@ -293,12 +299,33 @@ export function createWatcher(pi: ExtensionAPI, backend: Backend) {
     unwatch(pane);
   }
 
-  // Returns whether it told pi the agent finished.
+  function reportable(pane: string, watch: Watch): boolean {
+    return watches.get(pane) === watch && !watch.sending && !watch.quiet && finished(watch);
+  }
+
+  // Returns whether it told pi the agent finished. A blocked or failed agent needs the user now.
+  // Any other finish waits SETTLE_GRACE_MS.
   function report(pane: string, watch: Watch): boolean {
-    if (watches.get(pane) !== watch || watch.sending || !finished(watch)) {
+    if (!reportable(pane, watch)) {
       return false;
     }
 
+    if (URGENT.has(watch.status)) {
+      return reportNow(pane, watch);
+    }
+
+    const { events, arm } = watch;
+
+    setTimeout(() => {
+      if (watch.events === events && watch.arm === arm && reportable(pane, watch)) {
+        reportNow(pane, watch);
+      }
+    }, SETTLE_GRACE_MS).unref();
+
+    return false;
+  }
+
+  function reportNow(pane: string, watch: Watch): boolean {
     const again = watch.unprompted ? "worked again without a prompt from you, and " : "";
 
     settle(
@@ -381,6 +408,7 @@ export function createWatcher(pi: ExtensionAPI, backend: Backend) {
       active: false,
       sending: false,
       restarted: false,
+      quiet: false,
       status: "unknown",
       since: 0,
       arm: 0,
@@ -522,15 +550,18 @@ export function createWatcher(pi: ExtensionAPI, backend: Backend) {
     agent: Agent,
     prompt: string,
     before: WatchState,
+    quiet: boolean,
     signal: AbortSignal | undefined,
   ): Promise<void> {
     watch.sending = true;
     watch.restarted = false;
+    watch.quiet = quiet;
 
     try {
       await backend.prompt(agent.pane, prompt, signal);
     } catch (error) {
       watch.sending = false;
+      watch.quiet = false;
       restore(agent.pane, watch, before);
 
       throw error;
@@ -603,12 +634,13 @@ export function createWatcher(pi: ExtensionAPI, backend: Backend) {
     const watch = watches.get(pane) ?? (await open(pane));
     const agent = await currentAgent(pane, watch, signal);
     const before = armWatch(watch, agent, true);
-
-    await sendPrompt(watch, agent, prompt, before, signal);
-
     // A slash command such as /review or /new can open a menu or finish without starting a turn,
-    // so the agent may never work.
-    if (prompt.trimStart().startsWith("/")) {
+    // so the agent may never work. The call returns the agent's state in place of a message.
+    const command = prompt.trimStart().startsWith("/");
+
+    await sendPrompt(watch, agent, prompt, before, command, signal);
+
+    if (command) {
       return checkAfter(pane, "the command", () => afterCommand(pane, watch, signal));
     }
 
@@ -617,14 +649,15 @@ export function createWatcher(pi: ExtensionAPI, backend: Backend) {
     return `Prompted ${agentLabel(pane, agent.name)}. ${WILL_MESSAGE} End your turn or keep working.`;
   }
 
-  // Waits as long as the stall check would, then reports the agent's state and screen instead of
-  // a stall message. A watch the agent never worked for stops waiting.
+  // Waits as long as the stall check would, then returns the agent's state and screen in place of
+  // a message. A watch the agent never worked for stops waiting.
   async function afterCommand(
     pane: string,
     watch: Watch,
     signal: AbortSignal | undefined,
   ): Promise<string> {
     const deadline = Date.now() + STALL_MS;
+    let held: WatchState | undefined;
 
     try {
       await sleep(KEYS_SETTLE_MS, undefined, { signal });
@@ -632,13 +665,39 @@ export function createWatcher(pi: ExtensionAPI, backend: Backend) {
       while (!watch.active && watches.get(pane) === watch && Date.now() < deadline) {
         await sleep(WORK_CHECK_MS, undefined, { signal });
       }
-    } finally {
-      if (!watch.active) {
+
+      if (finished(watch)) {
+        held = snapshot(watch);
+
+        const told: Told = URGENT.has(watch.status) ? "urgent" : "finished";
+
+        Object.assign(watch, { armed: false, active: false, told, unprompted: false });
+      } else if (!watch.active) {
         watch.armed = false;
       }
-    }
 
-    return showAgent(pane, "the command", signal);
+      watch.quiet = false;
+      refresh();
+
+      return await showAgent(pane, "the command", signal);
+    } catch (error) {
+      afterFailedCommand(pane, watch, held);
+
+      throw error;
+    }
+  }
+
+  // The result never reached pi, so the watch sends the finish it held back. `held` is the watch
+  // from before afterCommand marked that finish as told.
+  function afterFailedCommand(pane: string, watch: Watch, held: WatchState | undefined): void {
+    watch.quiet = false;
+
+    if (held !== undefined) {
+      restore(pane, watch, held);
+    } else if (!report(pane, watch) && !watch.active) {
+      watch.armed = false;
+      refresh();
+    }
   }
 
   // Keys usually answer a dialog or interrupt the agent, so this reports the result right away

@@ -1,7 +1,7 @@
 /**
  * Counts the work a pi session still waits on after its run ends: background tasks that call back,
- * background subagents, and agents in other panes. Each of these starts another run when it
- * finishes, so the session isn't done yet. attention.ts reports such a session as working.
+ * background subagents, agents in other panes, and prompts whose run hasn't started. Each starts
+ * another run, so the session isn't done yet. attention.ts reports such a session as working.
  *
  * pi-better-background-tasks has no API for its tasks, so this reads its files. Anything it can't
  * read counts as no pending work. So if those files change, pi reports done early again, and no
@@ -65,24 +65,37 @@ export interface PendingWork {
   subagents: number;
   // Agents in other panes that the session waits on.
   agents: number;
+  // Prompts whose run hasn't started.
+  prompts: number;
 }
 
-type AgentCount = () => number;
+type Count = () => number;
+
+type Counted = "agents" | "prompts";
 
 declare global {
   // Extensions may each load their own copy of this module, so the counts are global.
-  var piPendingAgentCounts: Set<AgentCount> | undefined;
+  var piPendingCounts: Record<Counted, Set<Count>> | undefined;
 }
 
-function agentCounts(): Set<AgentCount> {
-  return (globalThis.piPendingAgentCounts ??= new Set());
+function counts(kind: Counted): Set<Count> {
+  return (globalThis.piPendingCounts ??= { agents: new Set(), prompts: new Set() })[kind];
+}
+
+function addCount(kind: Counted, count: Count): () => void {
+  counts(kind).add(count);
+
+  return () => counts(kind).delete(count);
 }
 
 /** Adds a count of the agents a session waits on. Returns a function that removes it. */
-export function countPendingAgents(count: AgentCount): () => void {
-  agentCounts().add(count);
+export function countPendingAgents(count: Count): () => void {
+  return addCount("agents", count);
+}
 
-  return () => agentCounts().delete(count);
+/** Adds a count of the prompts whose run hasn't started. Returns a function that removes it. */
+export function countPendingPrompts(count: Count): () => void {
+  return addCount("prompts", count);
 }
 
 function readJson<T extends TSchema>(path: string, schema: T): Static<T> | undefined {
@@ -202,8 +215,8 @@ function pendingSubagents(subagents: SubagentsService | undefined): number {
   return agents.filter(({ status }) => status === "queued" || status === "running").length;
 }
 
-function pendingAgents(): number {
-  return [...agentCounts()].reduce((total, count) => total + count(), 0);
+function total(kind: Counted): number {
+  return [...counts(kind)].reduce((sum, count) => sum + count(), 0);
 }
 
 /** The work the session with this ID waits on, or undefined when there is none. */
@@ -214,21 +227,23 @@ export function pendingWork(
   const work = {
     tasks: pendingTasks(session),
     subagents: pendingSubagents(subagents),
-    agents: pendingAgents(),
+    agents: total("agents"),
+    prompts: total("prompts"),
   };
 
-  return work.tasks + work.subagents + work.agents === 0 ? undefined : work;
+  return work.tasks + work.subagents + work.agents + work.prompts === 0 ? undefined : work;
 }
 
 function counted(count: number, noun: string): string[] {
   return count === 0 ? [] : [`${count} ${noun}${count === 1 ? "" : "s"}`];
 }
 
-export function describePending({ tasks, subagents, agents }: PendingWork): string {
+export function describePending({ tasks, subagents, agents, prompts }: PendingWork): string {
   const parts = [
     ...counted(tasks, "background task"),
     ...counted(subagents, "subagent"),
     ...counted(agents, "agent"),
+    ...counted(prompts, "queued prompt"),
   ];
 
   return `Waiting on ${parts.join(", ")}`;

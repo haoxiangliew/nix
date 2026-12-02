@@ -43,7 +43,7 @@ Run `/reload` after updating `claude` or pi, or after switching accounts. No set
 
 ### `attention.ts`
 
-Notifies you when pi waits for you or finishes, unless you pressed Esc. In herdr and Rex, it shows pi as blocked while a question or an extension's dialog is open. In Rex, pi stays working while background tasks or subagents it waits on run.
+Notifies you when pi waits for you or finishes, unless you pressed Esc. In herdr and Rex, it shows pi as blocked while a question or an extension's dialog is open. In Rex, pi stays working while it waits on background tasks, subagents, or a compaction that runs before a prompt.
 
 It also tells the agent to ask with `ask_user_question` only for choices it can't make, and never to end a turn with a question in chat.
 

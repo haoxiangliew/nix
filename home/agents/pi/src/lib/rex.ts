@@ -160,6 +160,9 @@ const SessionEvent = Type.Object({
   }),
 });
 
+// Any line of `rex events --json`. A session's events have the type `session_event`.
+const ServerEvent = Type.Object({ type: Type.String() });
+
 const ClientConnected = Type.Object({
   principal: Type.Object({ pid: Type.Optional(Type.Number()) }),
 });
@@ -287,6 +290,15 @@ export function paneStatus() {
 /** Parses one line of `rex events --json`, or returns undefined for an event a watch ignores. */
 export function parseEvent(line: string): RexEvent | undefined {
   const parsed: unknown = JSON.parse(line);
+
+  if (!Value.Check(ServerEvent, parsed)) {
+    throw invalid("server", line);
+  }
+
+  // Rex also sends events about the app itself, such as keymap_changed.
+  if (parsed.type !== "session_event") {
+    return undefined;
+  }
 
   if (!Value.Check(SessionEvent, parsed)) {
     throw invalid("session", line);

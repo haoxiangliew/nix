@@ -61,6 +61,7 @@ import {
   lastReply,
   type CacheRefresh,
 } from "./lib/cache-refresh.ts";
+import { countPendingPrompts } from "./lib/pending-work.ts";
 import { errorMessage, loadOrReport, piSettings } from "./lib/settings.ts";
 import {
   entriesSince,
@@ -76,6 +77,9 @@ import {
 type AgentMessage = ContextWithSystemEvent["messages"][number];
 
 const NAME = "compaction";
+
+// How long a prompt's run gets to start after the compaction it waited on.
+const RUN_START_GRACE_MS = 10_000;
 
 const HEAD_ROLES = new Set<string>(["system", "compactionSummary", "branchSummary"]);
 
@@ -696,6 +700,17 @@ export default function compaction(pi: ExtensionAPI) {
   // The kind of compaction pi is running because this extension asked for it.
   let unprompted: "Idle" | "Cold-cache" | undefined;
 
+  // A prompt that waits on a cold-cache compaction. Pi reports done when the compaction ends,
+  // before the prompt's run starts, so the prompt counts as pending work until then. `until` is
+  // set when the compaction ends, in case no run follows.
+  let held: { until?: number } | undefined;
+
+  let uncount: (() => void) | undefined;
+
+  function heldPrompts(): number {
+    return held !== undefined && (held.until === undefined || Date.now() < held.until) ? 1 : 0;
+  }
+
   // If a `context` handler changes the list, pi merges the mid-conversation system messages into
   // the first one, which changes the cached prefix. Pi sends this event's list as returned.
   pi.on("context_with_system", (event, ctx) => {
@@ -1126,11 +1141,19 @@ export default function compaction(pi: ExtensionAPI) {
 
     disarm();
 
-    await compactUnprompted(
-      ctx,
-      "Cold-cache",
-      `Compacted before this prompt, because the prompt cache expired during ${Math.round(idleMs / 60_000)} idle minutes.`,
-    );
+    const hold: NonNullable<typeof held> = {};
+
+    held = hold;
+
+    try {
+      await compactUnprompted(
+        ctx,
+        "Cold-cache",
+        `Compacted before this prompt, because the prompt cache expired during ${Math.round(idleMs / 60_000)} idle minutes.`,
+      );
+    } finally {
+      hold.until = Date.now() + RUN_START_GRACE_MS;
+    }
   }
 
   async function idleStep(ctx: ExtensionContext, run: IdleRun) {
@@ -1177,10 +1200,15 @@ export default function compaction(pi: ExtensionAPI) {
     }
   }
 
+  pi.on("session_start", () => {
+    uncount ??= countPendingPrompts(heldPrompts);
+  });
   pi.on("input", onInput);
   pi.on("turn_end", onTurnEnd);
   pi.on("agent_start", (_event, ctx) => {
     const count = refreshes;
+
+    held = undefined;
 
     refreshes = 0;
     disarm();
@@ -1203,7 +1231,12 @@ export default function compaction(pi: ExtensionAPI) {
   pi.on("session_tree", disarm);
   pi.on("session_compact", disarm);
 
-  pi.on("session_shutdown", disarm);
+  pi.on("session_shutdown", () => {
+    disarm();
+    held = undefined;
+    uncount?.();
+    uncount = undefined;
+  });
   pi.on("session_before_tree", onTree);
   pi.on("session_before_compact", onCompact);
 }
