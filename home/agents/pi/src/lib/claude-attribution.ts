@@ -510,7 +510,11 @@ function bridgeAssembly(body: BlockStatement, inputs: ReadonlyMap<string, AnyNod
     declarations(body).flatMap((part) => {
       const value =
         part.init &&
-        match(part.init, "$combine([$attribution, $identity, ...$system].filter(Boolean))", inputs);
+        match(
+          part.init,
+          "$combine([...[$attribution, $identity].filter(Boolean), ...$system.filter(Boolean).map($rewrite)])",
+          inputs,
+        );
 
       return value ? [value] : [];
     }),
