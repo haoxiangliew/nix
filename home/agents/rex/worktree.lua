@@ -207,9 +207,8 @@ end
 -- wins over other remotes.
 local function remote_branch(cwd, branch)
   local remotes = {}
-  local names = git(cwd, { "remote" }) .. "\n"
 
-  for remote in names:gmatch("([^\n]+)\n") do
+  for remote in (git(cwd, { "remote" }) .. "\n"):gmatch("([^\n]+)\n") do
     table.insert(remotes, remote == "origin" and 1 or #remotes + 1, remote)
   end
 
@@ -295,11 +294,7 @@ local function select(session_id, window_id, from_session)
 
   if not ok then
     fail(
-      ("Opened tab %s in session %s, but the app didn't switch to it: %s"):format(
-        window_id,
-        session_id,
-        tostring(err)
-      )
+      ("Opened tab %s in session %s, but the app didn't switch to it: %s"):format(window_id, session_id, tostring(err))
     )
   end
 end
@@ -500,9 +495,7 @@ end
 
 -- A script exits with DIRTY_EXIT. An action from the configuration can only fail.
 local function refuse_dirty(path)
-  local message = ("%s has uncommitted changes. Commit them, or pass `force` to discard them."):format(
-    tildify(path)
-  )
+  local message = ("%s has uncommitted changes. Commit them, or pass `force` to discard them."):format(tildify(path))
 
   if rex.stop == nil then
     fail(message)
@@ -667,9 +660,8 @@ local function list_worktrees(ctx, args)
   end)
 
   local rows = {}
-  local list = worktrees(cwd)
 
-  for _, worktree in ipairs(list) do
+  for _, worktree in ipairs(worktrees(cwd)) do
     rows[#rows + 1] = {
       path = worktree.path,
       branch = worktree.branch,

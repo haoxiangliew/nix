@@ -22,7 +22,6 @@ local function load_state()
   return state
 end
 
-
 -- Runs fn(state) while no other call can change the state file, and saves the state when fn
 -- returns true as its second value.
 local function with_state(fn)

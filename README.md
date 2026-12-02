@@ -74,6 +74,7 @@ sudo sysctl -w kernel.yama.ptrace_scope=1 | sudo tee -a /etc/sysctl.conf
 ### Darwin
 
 prerequisites:
+
 - install [determinate nix](https://docs.determinate.systems/determinate-nix/#getting-started)
 - install [homebrew](https://brew.sh/)
 

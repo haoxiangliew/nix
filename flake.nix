@@ -117,9 +117,13 @@
                   pkgs.unstable.bun
                 ];
                 text = ''
+                  paths=()
+                  for path in "$@"; do
+                    paths+=("$PWD/$path")
+                  done
                   cd home/agents/pi
                   flock bun.lock bun install --frozen-lockfile --silent
-                  bun run ${script} "''${@#home/agents/pi/}"
+                  bun run ${script} "''${paths[@]}"
                 '';
               }
             );
@@ -130,6 +134,13 @@
             nixfmt.enable = true;
             shellcheck.enable = true;
             shfmt.enable = true;
+            stylua = {
+              enable = true;
+              settings = {
+                indent_type = "Spaces";
+                indent_width = 2;
+              };
+            };
           };
           settings.formatter = {
             pi-lint = {
@@ -139,7 +150,10 @@
             };
             pi-format = {
               command = piScript "format" "format";
-              includes = [ "home/agents/pi/**" ];
+              includes = [
+                "home/agents/pi/**"
+                "*.md"
+              ];
               priority = 2;
             };
             shellcheck.excludes = [ "*.envrc" ];

@@ -1,8 +1,5 @@
 -- Helpers for worktree.lua: running commands, files, locks, and Rex's sessions and panes. It's
 -- required from the configuration and when worktree.lua runs as a script.
---
--- Rex's Lua crashes when a generic `for` gets its iterator from an expression that waits on Rex,
--- such as `for line in git(...):gmatch(...)`, so such values go in a local first.
 
 local TERMINAL = "com.superlogical.terminal"
 local SHELL = TERMINAL .. ".shell"
@@ -266,10 +263,7 @@ local function lock(path, wait)
   until os.time() >= deadline
 
   fail(
-    ("%s stayed locked. If no worktree action is running, remove it and %s.break."):format(
-      tildify(path),
-      tildify(path)
-    )
+    ("%s stayed locked. If no worktree action is running, remove it and %s.break."):format(tildify(path), tildify(path))
   )
 end
 
@@ -458,9 +452,11 @@ local function block_cwd(session_id, block_id)
   end
 
   if pwd.pwd ~= nil then
-    return (pwd.pwd:gsub("^file://[^/]*", ""):gsub("%%(%x%x)", function(hex)
-      return string.char(tonumber(hex, 16))
-    end))
+    return (
+      pwd.pwd:gsub("^file://[^/]*", ""):gsub("%%(%x%x)", function(hex)
+        return string.char(tonumber(hex, 16))
+      end)
+    )
   end
 
   return nil
