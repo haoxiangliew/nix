@@ -12,9 +12,8 @@ import { getSubagentsService } from "@gotgenes/pi-subagents";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 
-import { multiplexer } from "./lib/multiplexer.ts";
-import { describePending, pendingWork, type PendingWork } from "./lib/pending-work.ts";
-import { loadOrReport } from "./lib/settings.ts";
+import { describePending, multiplexer, pendingWork, type PendingWork } from "./lib/agents/index.ts";
+import { loadOrReport } from "./lib/core/index.ts";
 
 const Config = Type.Object(
   {

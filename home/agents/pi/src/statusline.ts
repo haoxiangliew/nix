@@ -18,11 +18,9 @@ import { estimateTokens } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import { Type, type Static } from "typebox";
 
-import { cacheRefreshCost } from "./lib/cache-refresh.ts";
-import { offline } from "./lib/offline.ts";
-import { tildify } from "./lib/paths.ts";
-import { loadOrReport } from "./lib/settings.ts";
-import { trackPlans, type PlanTracker } from "./lib/subscription-plan.ts";
+import { trackPlans, type PlanTracker } from "./lib/accounts/index.ts";
+import { cacheRefreshCost } from "./lib/context/index.ts";
+import { offline, tildify, loadOrReport } from "./lib/core/index.ts";
 
 const SEGMENTS = [
   "talk",

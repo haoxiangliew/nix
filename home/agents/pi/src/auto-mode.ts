@@ -32,7 +32,7 @@ import { resolve } from "node:path";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 
-import { errorMessage, loadOrReport } from "./lib/settings.ts";
+import { errorMessage, loadOrReport } from "./lib/core/index.ts";
 
 const NAME = "auto-mode";
 

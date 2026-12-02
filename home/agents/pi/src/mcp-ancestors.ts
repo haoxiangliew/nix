@@ -16,8 +16,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 
-import { untildify } from "./lib/paths.ts";
-import { errorMessage, loadOrReport } from "./lib/settings.ts";
+import { untildify, errorMessage, loadOrReport } from "./lib/core/index.ts";
 
 const Config = Type.Object(
   {

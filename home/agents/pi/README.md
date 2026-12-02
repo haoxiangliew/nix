@@ -27,7 +27,7 @@ The patches in `patches/` change other packages. The build fails if a patch stop
 
 ## Extensions
 
-### `anthropic-billing.ts`
+### `anthropic/`
 
 Sends pi's Anthropic OAuth requests the way the installed `claude --print` sends them, with the same headers, system prompt, and body signature. This covers agent turns, compaction, cache warming, and extension calls such as `/btw`. Works only on macOS ARM64 and Linux x86-64.
 
@@ -97,7 +97,7 @@ Cache refreshes need pi running and the machine awake. Each one is a `cache-refr
 | `summaryFork.idle.warmMinutes` | `240`    | How long to refresh an idle session's cache. `0` never refreshes it                                                    |
 | `summaryFork.idle.compact`     | `true`   | Compact the session when the refreshes stop, or on the next prompt if they couldn't run. `false` lets the cache expire |
 
-### `fast.ts`
+### `fast/`
 
 Sets the current model's speed: `off`, `fast`, or `ultrafast`.
 
@@ -118,7 +118,7 @@ A speed change makes the next request write the whole context to the cache again
 | `fast.ultrafastCostMultiplier` | `6`                                                            | Price multiple for ultrafast OpenAI replies                                                 |
 | `fastMode`                     | `{}`                                                           | Default speed by `provider/id`: `"fast"` or `"ultrafast"`. A missing model defaults to off. |
 
-### `herdr-agents.ts`
+### `herdr/`
 
 In herdr, gives pi tools to run agents and commands in panes, in place of the herdr CLI and skill. Claude Code and Codex keep the herdr skill. The tools work only with the local herdr server, not `herdr --machine`.
 
@@ -141,7 +141,7 @@ In herdr, gives pi tools to run agents and commands in panes, in place of the he
 
 No settings.
 
-### `rex.ts`
+### `rex/`
 
 In [Rex](https://www.superlogical.com/rex), gives pi tools to run agents and commands in panes, in place of the rex CLI and skill. Claude Code and Codex keep the Rex skill. pi gets these tools or herdr's, from whichever server it runs under.
 

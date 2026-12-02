@@ -23,7 +23,7 @@ import { dirname } from "node:path";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 
-import { errorMessage } from "./lib/settings.ts";
+import { errorMessage } from "./lib/core/index.ts";
 
 interface Skill {
   description: string;

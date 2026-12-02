@@ -14,7 +14,7 @@ import { getSubagentsService } from "@gotgenes/pi-subagents";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 
-import { loadOrReport, saveSetting } from "./lib/settings.ts";
+import { loadOrReport, saveSetting } from "./lib/core/index.ts";
 
 const Adversary = Type.Object(
   {

@@ -54,16 +54,13 @@ import {
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 
+import { countPendingPrompts } from "./lib/agents/index.ts";
 import {
   CACHE_REFRESH,
   cacheAge,
   cacheExpired,
   lastReply,
   type CacheRefresh,
-} from "./lib/cache-refresh.ts";
-import { countPendingPrompts } from "./lib/pending-work.ts";
-import { errorMessage, loadOrReport, piSettings } from "./lib/settings.ts";
-import {
   entriesSince,
   messageTokens,
   RECORDED_REQUEST,
@@ -72,7 +69,8 @@ import {
   SummaryFork,
   type Idle,
   type Recorded,
-} from "./lib/summary-fork.ts";
+} from "./lib/context/index.ts";
+import { errorMessage, loadOrReport, piSettings } from "./lib/core/index.ts";
 
 type AgentMessage = ContextWithSystemEvent["messages"][number];
 
@@ -737,7 +735,7 @@ export default function compaction(pi: ExtensionAPI) {
     }
   });
 
-  // fast.ts asks whether a fork can repeat the recorded request.
+  // The fast extension asks whether a fork can repeat the recorded request.
   pi.events.on(RECORDED_REQUEST, (data) => {
     Value.Assert(RecordedQuery, data);
 

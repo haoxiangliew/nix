@@ -12,7 +12,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 
 import { Type, type Static } from "typebox";
 
-import { loadOrReport } from "./lib/settings.ts";
+import { loadOrReport } from "./lib/core/index.ts";
 
 const Config = Type.Object(
   {

@@ -635,13 +635,13 @@ in
         extensions = {
           "lib" = ./pi/src/lib;
           "talk.ts" = ./pi/src/talk.ts;
-          "fast.ts" = ./pi/src/fast.ts;
-          "anthropic-billing.ts" = ./pi/src/anthropic-billing.ts;
+          "fast" = ./pi/src/fast;
+          "anthropic" = ./pi/src/anthropic;
           "statusline.ts" = ./pi/src/statusline.ts;
           "skill-mention.ts" = ./pi/src/skill-mention.ts;
           "attention.ts" = ./pi/src/attention.ts;
-          "herdr-agents.ts" = ./pi/src/herdr-agents.ts;
-          "rex.ts" = ./pi/src/rex.ts;
+          "herdr" = ./pi/src/herdr;
+          "rex" = ./pi/src/rex;
           "auto-mode.ts" = ./pi/src/auto-mode.ts;
           "compaction.ts" = ./pi/src/compaction.ts;
           "mcp-ancestors.ts" = ./pi/src/mcp-ancestors.ts;
