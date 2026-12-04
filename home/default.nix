@@ -1,10 +1,7 @@
 { pkgs, ... }:
 
 {
-  imports = [
-    ./nix.nix
-    ./tailscale.nix
-  ];
+  imports = [ ./nix.nix ];
 
   home = {
     packages = with pkgs; [

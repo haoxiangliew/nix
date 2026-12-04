@@ -68,8 +68,7 @@ let
   # A Rex pane's SSH_AUTH_SOCK leads to the agent that `rex forward ssh-agent`
   # forwards, or else to the Rex server's own agent. That agent can hold other
   # keys, so an agent has to list the signing key. A local terminal, unlike a
-  # Rex pane, means someone is here. REX_BLOCK comes first because a Rex server
-  # started over SSH passes SSH_CONNECTION to its panes.
+  # Rex pane, means someone is here.
   agentChoice = pkgs.writeShellScript "ssh-agent-choice" ''
     set -o pipefail
     choice=local socket=${lib.escapeShellArg agentSocket}
@@ -88,10 +87,9 @@ let
       )
       case $? in
         0)
-          # ssh asks about each agent in Match order and keeps the first it
-          # gets, so a question checks only its own agent. Without an
-          # argument, both are checked.
-          # Nobody is here to approve a local 1Password prompt.
+          # Nobody is here to approve a local 1Password prompt. ssh asks about
+          # each agent in Match order and keeps the first it gets, so a
+          # question checks only its own agent.
           if [[ ''${1-terminal} == terminal ]] && ! is_local "''${SSH_AUTH_SOCK-}" && lists_key "''${SSH_AUTH_SOCK-}"; then
             choice=terminal socket=$SSH_AUTH_SOCK
           elif [[ ''${1-forwarded} == forwarded ]] && lists_key ${lib.escapeShellArg rexAgent}; then
@@ -101,8 +99,6 @@ let
         1) ;;
         *) choice=error ;;
       esac
-    elif [[ -n ''${SSH_CONNECTION-} && -S ''${SSH_AUTH_SOCK-} ]]; then
-      choice=terminal socket=$SSH_AUTH_SOCK
     fi
     if (($#)); then
       [[ $1 == "$choice" ]]
@@ -132,7 +128,7 @@ in
     # `rex forward ssh-agent` reaches a pane through the SSH_AUTH_SOCK Rex gives
     # it, so a Rex pane keeps that socket.
     home.sessionVariablesExtra = ''
-      if [ -z "''${SSH_CONNECTION:-}" ] && [ -z "''${REX_BLOCK:-}" ]; then
+      if [ -z "''${REX_BLOCK:-}" ]; then
         export SSH_AUTH_SOCK=${lib.escapeShellArg agentSocket}
       fi
     '';
@@ -156,9 +152,6 @@ in
           };
           # A failed check leaves ssh with no agent instead of the wrong one.
           "*".IdentityAgent = "none";
-          # Forward 1Password itself, not a forwarded agent, so two machines
-          # can't send requests back and forth.
-          tailscale-user.ForwardAgent = "\"${agentSocket}\"";
         };
       };
       git = {
