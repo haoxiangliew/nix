@@ -4,7 +4,7 @@ Extensions, patches, and a theme for [pi](https://pi.dev). `home/agents/default.
 
 ## Configure
 
-Extensions read their settings from `~/.pi/agent/settings.json`. Set them in `programs.pi-coding-agent.settings` in `home/agents/default.nix`, then run `/reload`. Missing keys use the defaults below. An unknown key or invalid value turns the extension off and shows an error. Activation doesn't delete old keys, so remove renamed keys by hand.
+Extensions read their settings from `~/.pi/agent/settings.json`. Set them in `programs.pi-coding-agent.settings` in `home/agents/default.nix`, then run `/reload`. Missing keys use the defaults below. An unknown key or invalid value turns the extension off and shows an error. Activation doesn't delete old keys, so remove renamed keys by hand. It keeps packages you add with `pi install`, before the listed ones, and removes a package once it leaves the list.
 
 ## ChatGPT plan
 
@@ -31,7 +31,6 @@ The patches in `patches/` change other packages. The build fails if a patch stop
 
 Sends pi's Anthropic OAuth requests the way the installed `claude --print` sends them, with the same headers, system prompt, and body signature. This covers agent turns, compaction, cache warming, and extension calls such as `/btw`. Works only on macOS ARM64 and Linux x86-64.
 
-- It runs `claude` against a local mock to learn its requests.
 - It blocks a request it can't send that way.
 - On non-Enterprise plans, it blocks further requests once a response uses usage credits.
 - It adds the models in the account's Claude Code model catalog. Accounts in the Cyber Verification Program get Claude Mythos.
@@ -160,10 +159,15 @@ In [Rex](https://www.superlogical.com/rex), gives pi tools to run agents and com
 - An agent is any program that reports its state with Rex's [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status), such as pi, Claude Code, and Codex. Its name is its pane's label.
 - After a prompt, pi gets a message when the agent is done, idle, blocked, or failed, as in herdr.
 - The tools reach every session. Name another session's pane as `session/name` or by block ID. A `session` label that no session has creates that session.
+- Only terminals are panes. A `rex forward` tunnel isn't.
 - `rex_focus` switches to another session only with Remote Control on in the Rex app's settings.
-- `rex_start` runs the agent as the pane's command, so the pane closes when the agent exits. `rex_run` types its command into a shell, so the pane stays open at a prompt. Your shell setup, such as direnv, applies to both.
+- `rex_start`'s pane closes when the agent exits.
+- `rex_run` runs its command with `$SHELL -i -c`, after your shell's prompt hooks, such as direnv's. Its pane stays open with the output until `rex_close`.
+- `wait_for` matches only lines below the `--- rex_run ---` line the command prints first. If the command exits first, the call fails with the exit status.
 
-Rex has no worktrees, so [`home/agents/rex/worktree.lua`](../rex/worktree.lua) adds them. New worktrees go in `<directory>/<repository>/<branch>`. `directory` comes from `~/.config/rex/worktree.json`, which `home/agents/default.nix` sets to `~/Developer/.rex/worktrees`. The file also adds a Worktrees category to Rex's command palette. Run the actions outside the palette with `rex do ~/.config/rex/worktree.lua --action NAME`.
+The tools need `panes.lua` and `worktree.lua` from [`home/agents/rex`](../rex), which `home/agents/default.nix` links into `~/.config/rex`.
+
+Rex has no worktrees, so `worktree.lua` adds them. New worktrees go in `<directory>/<repository>/<branch>`. `directory` comes from `~/.config/rex/worktree.json`, which `home/agents/default.nix` sets to `~/Developer/.rex/worktrees`. `worktree.lua` also adds a Worktrees category to Rex's command palette. Run the actions outside the palette with `rex do ~/.config/rex/worktree.lua --action NAME`.
 
 | Action                    | What it does                                                                                                                                                                                                   |
 | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -171,8 +175,6 @@ Rex has no worktrees, so [`home/agents/rex/worktree.lua`](../rex/worktree.lua) a
 | `worktree_remove_current` | **Remove This Tab's Worktree** removes the active tab's worktree and closes the tab.                                                                                                                           |
 | `worktree_remove`         | Removes a worktree by `branch` or `path`, with `force` to discard changes. Not in the palette.                                                                                                                 |
 | `worktree_list`           | Lists the repository's worktrees and the tabs they're open in. Not in the palette.                                                                                                                             |
-
-Rex stops other palette actions after 30 seconds. **Worktrees…** and the tools run as scripts, which Rex doesn't stop.
 
 ### `mcp-ancestors.ts`
 
@@ -202,7 +204,7 @@ Replaces pi's footer with one line of segments. Other extensions' statuses go on
   - `anthropic`: `pro`, `max`, `ultra`, `team`, or `enterprise`, from `claude auth status`. This is the Claude CLI's login, not pi's.
   - Any other plan shows its raw name, such as `edu_plus`.
   - After `/login`, the new plan shows on the next model selection.
-  - `(sub)` stands in for the plan while it loads, with `--offline`, and when the lookup fails or isn't possible. A failed lookup also shows a warning.
+  - `(sub)` replaces the plan while it loads, with `--offline`, and when the lookup fails or isn't possible. A failed lookup also shows a warning.
 
 | Key                   | Default                  | Meaning                                                                                                                                |
 | --------------------- | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |

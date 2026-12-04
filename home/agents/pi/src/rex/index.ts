@@ -1,19 +1,21 @@
 /**
- * Tools that let pi run agents in Rex panes without calling the rex CLI from bash. Agents report
- * their state to Rex with OSC 7501, which these tools watch. Agents can be in any session, and git
- * worktrees open as tabs through worktree.lua, which home/agents/default.nix puts in ~/.config/rex.
+ * Tools that run agents and commands in Rex panes, in any session. They watch the state agents
+ * report to Rex with OSC 7501. panes.lua looks up panes, and worktree.lua opens git worktrees as
+ * tabs. home/agents/default.nix links both into ~/.config/rex.
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 import { defineTool } from "@earendil-works/pi-coding-agent";
-import { access, readFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { existsSync } from "node:fs";
+import { access, mkdtemp, readFile, rm } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Type, type Static, type TSchema } from "typebox";
 
 import {
+  CommandEnded,
   matchedOutput,
   text,
   trimRead,
@@ -38,17 +40,17 @@ import { CommandError, parseOutput, tildify, untildify, errorMessage } from "../
 import {
   BlockList,
   Created,
-  Modes,
+  Lookup,
   NewSession,
   Process,
   ProgramStatus,
-  Pwd,
   REX_TIMEOUT_MS,
   RexError,
   SessionList,
   SessionView,
   type SessionWindow,
   Size,
+  TERMINAL,
   WhoAmI,
   WorktreeOpened,
   WorktreeRemoved,
@@ -72,25 +74,34 @@ const CAPTURE_TIMEOUT_MS = 10_000;
 // `git worktree add` 10 minutes, since it checks out every file. A minute more covers the rest.
 const WORKTREE_TIMEOUT_MS = (660 + 600 + 60) * 1000;
 
+// Rex's default, for each request a worktree.lua action makes.
+const WORKTREE_REQUEST_MS = 10_000;
+
+// panes.lua makes a few requests per session and pane, each with REX_TIMEOUT_MS.
+const LOOKUP_TIMEOUT_MS = 10_000;
+
 // How long a new agent gets to report its first state.
 const START_TIMEOUT_MS = 30_000;
 
-const START_CHECK_MS = 250;
+// How many lines rex_start shows of a pane whose agent exited during startup.
+const STARTUP_LINES = 20;
 
-// How long a new pane's shell gets to start reading input.
-const SHELL_TIMEOUT_MS = 10_000;
-
-// How many panes or sessions the tools look up at once. Each lookup runs up to three rex commands.
-const LOOKUP_BATCH = 4;
-
-// The terminal mode a shell turns on while it reads a command.
-const BRACKETED_PASTE = 2004;
-
-// How often rex_run reads the pane while it waits for `wait_for`.
+// Rex has no event for output, so a `wait_for` wait reads the pane this often at first.
 const OUTPUT_CHECK_MS = 500;
 
 // Each check captures the whole scrollback, so the wait between checks doubles up to this.
 const MAX_OUTPUT_CHECK_MS = 5000;
+
+// A command with `wait_for` prints this line first. Shell startup output, such as direnv's, is
+// above it, and `wait_for` matches only the lines below it.
+const OUTPUT_MARK = "--- rex_run ---";
+
+// Names the file that command makes after it prints the mark.
+const STARTED_ENV = "PI_REX_RUN_STARTED";
+
+// A command that clears the scrollback clears the mark too. The file tells its pane from one whose
+// command hasn't started.
+const ANNOUNCE_START = `printf '%s\\n' '${OUTPUT_MARK}'\ntouch "$${STARTED_ENV}"`;
 
 // What rex_start says about an agent that can't take its first prompt yet.
 const NOT_READY = new Map([
@@ -107,6 +118,15 @@ const DIRTY_EXIT = 10;
 
 // Run as a script, not as the configuration's action, which Rex stops after 30 seconds.
 const WORKTREE_SCRIPT = join(CONFIG_HOME, "rex", "worktree.lua");
+
+const PANES_SCRIPT = join(CONFIG_HOME, "rex", "panes.lua");
+
+const SHELL_FLAVOR = `${TERMINAL}.shell`;
+
+// rex_run's command runs in `$SHELL -i -c`, so it takes the user's shell syntax, aliases and
+// functions. Rex starts a pane's program from the user's shell too, after that shell's prompt
+// hooks, such as direnv's, so their environment reaches the command.
+const USER_SHELL = process.env.SHELL ?? "/bin/sh";
 
 const REX_STATE = join(process.env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "rex");
 
@@ -219,7 +239,7 @@ const ReadParams = Type.Object({
 const TargetParams = Type.Object({ target: TargetParam });
 
 const RunParams = Type.Object({
-  command: Type.String({ description: "Shell command to run" }),
+  command: Type.String({ description: "Shell command to run, in the user's shell" }),
   label: Type.Optional(
     Type.String({
       pattern: NAME_PATTERN,
@@ -255,7 +275,49 @@ interface Pane {
   session_label?: string;
   // Whether the pane is in pi's own session.
   mine: boolean;
+  // Only from a lookup with `agents`.
+  agent?: StatusRecord;
+  // Empty without `agents`.
+  cwd: string;
 }
+
+// With `agents`, panes.lua also returns each session's tabs and each pane's agent and directory.
+interface LookupOptions {
+  agents?: boolean;
+}
+
+interface Program {
+  command: string[];
+  keepOpen?: boolean;
+  env?: Record<string, string>;
+}
+
+type PaneLayout = ReturnType<typeof paneLayout>;
+
+const SESSION_RESULTS = {
+  "session.new_split": Created,
+  "session.new_window": Created,
+  "session.create": NewSession,
+};
+
+type SessionMethod = keyof typeof SESSION_RESULTS;
+
+interface SessionParams {
+  "session.new_split": {
+    anchor_id: string;
+    direction: "horizontal" | "vertical";
+    side: "after";
+    focus: boolean;
+    layout: PaneLayout;
+  };
+  "session.new_window": { window_label: string | undefined; focus: boolean; layout: PaneLayout };
+  "session.create": {
+    label: string;
+    initial_windows: { window_label: string | undefined; layout: PaneLayout }[];
+  };
+}
+
+type LookupSession = NonNullable<Lookup["sessions"]>[number];
 
 interface Placed {
   pane: string;
@@ -276,7 +338,6 @@ interface Location {
 
 type Target = { kind: "agent"; pane: string; name?: string } | { kind: "pane"; pane: string };
 
-// The arguments of the worktree.lua actions pi runs.
 interface WorktreeActions {
   worktree_open: {
     branch?: string;
@@ -302,44 +363,132 @@ class WorktreeError extends Error {
   }
 }
 
-// The pane also shows the prompt and shell startup output, such as direnv's, so only lines after
-// the typed command count. The shell shows each line of a multi-line command, in order. Returns
-// undefined while the screen doesn't show the whole command.
-function outputLines(screen: string, command: string): string[] | undefined {
+/**
+ * Counts a pane's events, so a check can wait for the next event after it ran. One check waits at
+ * a time.
+ */
+function eventCounter() {
+  let count = 0;
+  let wake: (() => void) | undefined;
+
+  return {
+    get count(): number {
+      return count;
+    },
+
+    bump(): void {
+      count += 1;
+      wake?.();
+    },
+
+    /** Waits up to `ms` for an event after the count was `seen`. */
+    async wait(seen: number, ms: number, signal: AbortSignal | undefined): Promise<void> {
+      if (count !== seen) {
+        return;
+      }
+
+      const woken = new AbortController();
+      const signals = signal === undefined ? [woken.signal] : [signal, woken.signal];
+
+      wake = () => woken.abort();
+
+      try {
+        await sleep(ms, undefined, { signal: AbortSignal.any(signals) });
+      } catch (error) {
+        if (!woken.signal.aborted) {
+          throw error;
+        }
+      } finally {
+        wake = undefined;
+      }
+    },
+  };
+}
+
+type Exit = NonNullable<Static<typeof Process>["last_exit"]>;
+
+function exitMessage({ exit_code: code, error }: Exit, pattern: string): string {
+  const how =
+    code === -1
+      ? `ended without an exit status (${error ?? "no reason given"})`
+      : `exited with status ${code}`;
+
+  return `It ${how} before its output matched \`${pattern}\`. Its pane stays open with the output. Read it with rex_read, and close it with rex_close.`;
+}
+
+// The lines the command printed, or undefined before it starts. A started command with no mark on
+// screen cleared it, so every line is its output.
+function commandOutput(screen: string, started: boolean): string[] | undefined {
   const lines = screen.split("\n");
-  let at = -1;
+  const mark = lines.indexOf(OUTPUT_MARK);
 
-  for (const typed of command.split("\n").filter((line) => line.trim() !== "")) {
-    at = lines.findIndex((line, index) => index > at && line.includes(typed));
-
-    if (at === -1) {
-      return undefined;
-    }
+  if (mark === -1) {
+    return started ? lines : undefined;
   }
 
-  return lines.slice(at + 1);
+  return lines.slice(mark + 1);
 }
 
-// A command that clears the screen clears the prompt and startup output too, so once `marker`, the
-// first line shown before the command, is gone, the whole screen is output.
-function outputOf(screen: string, command: string, marker: string | undefined): string[] {
-  const after = outputLines(screen, command);
+/** Follows a pane's events. A stream that fails wakes the wait, and the next check throws its error. */
+async function follow(pane: string) {
+  const events = eventCounter();
+  let failure: Error | undefined;
 
-  if (after !== undefined) {
-    return after;
-  }
+  const subscription = await subscribe(
+    pane,
+    (event) => {
+      if (event.block === pane) {
+        events.bump();
+      }
+    },
+    (error) => {
+      failure = error;
+      events.bump();
+    },
+  );
 
-  return marker !== undefined && !screen.includes(marker) ? screen.split("\n") : [];
+  return {
+    /** Throws the stream's failure, or returns the count of events so far, for wait. */
+    check(): number {
+      if (failure !== undefined) {
+        throw failure;
+      }
+
+      return events.count;
+    },
+    wait: (seen: number, ms: number, signal: AbortSignal | undefined) =>
+      events.wait(seen, ms, signal),
+    close: () => subscription.close(),
+  };
 }
 
-async function inBatches<T, R>(items: T[], task: (item: T) => Promise<R>): Promise<R[]> {
-  const results: R[] = [];
+// The root record counts only while the process that reported it is still in the foreground. A
+// done or error record outlives its program, and input would then go to the shell instead.
+function liveRoot(
+  records: StatusRecord[],
+  foreground: number | undefined,
+): StatusRecord | undefined {
+  const root = rootRecord({ records });
+  const owner = root?.owner?.pid;
 
-  for (let start = 0; start < items.length; start += LOOKUP_BATCH) {
-    results.push(...(await Promise.all(items.slice(start, start + LOOKUP_BATCH).map(task))));
-  }
+  return owner !== undefined && owner === foreground ? root : undefined;
+}
 
-  return results;
+// `interactive` runs the user's shell setup, such as direnv, before the program. Without
+// `keepOpen`, Rex closes the pane when the program exits, unless it fails quickly.
+function paneLayout(name: string | undefined, cwd: string, program: Program | undefined) {
+  const options =
+    program === undefined
+      ? { cwd }
+      : {
+          cwd,
+          command: program.command,
+          interactive: true,
+          exit: program.keepOpen === true ? { on_completion: false } : undefined,
+          env: program.env,
+        };
+
+  return { block: { flavor: SHELL_FLAVOR, label: name, options } };
 }
 
 function cwdOf(pwd: string | undefined): string {
@@ -351,12 +500,10 @@ function cwdOf(pwd: string | undefined): string {
   return tildify(pwd.startsWith("file://") ? decodeURIComponent(new URL(pwd).pathname) : pwd);
 }
 
-// How a name reads from another session.
 function qualified(pane: Pane): string {
   return `${pane.session_label ?? pane.session_id}/${pane.label ?? pane.block_id}`;
 }
 
-// A tab by label or window ID, or the active tab.
 function tabIn(
   { windows, active_window_id: active }: Static<typeof SessionView>,
   named: string,
@@ -375,8 +522,7 @@ function tabIn(
   return window;
 }
 
-// The worktree each worktree tab shows. worktree.lua writes the file when it opens its first tab, so
-// until then there is none.
+// The worktree each worktree tab shows. worktree.lua writes the file when it opens its first tab.
 async function worktreeTabs(): Promise<Map<string, { path: string; branch?: string }>> {
   const json = await readFile(WORKTREE_STATE, "utf8").catch((cause: unknown) => {
     if (cause instanceof Error && "code" in cause && cause.code === "ENOENT") {
@@ -393,7 +539,6 @@ async function worktreeTabs(): Promise<Map<string, { path: string; branch?: stri
   return new Map(Object.entries(parseOutput(WorktreeState, json, tildify(WORKTREE_STATE)).windows));
 }
 
-// Undefined when Rex reports the pane or session gone.
 async function unlessGone<T>(task: Promise<T>): Promise<T | undefined> {
   return task.catch((cause: unknown) => {
     if (cause instanceof RexError && cause.notFound) {
@@ -429,24 +574,16 @@ function tabHeading(pane: Pane, worktrees: Map<string, { path: string; branch?: 
   return `Tab \`${pane.window_label ?? "-"}\` (${pane.window_id}${shows})`;
 }
 
-function sessionPanes({
-  one,
-  blocks,
-  windows,
-  mine,
-}: {
-  one: Static<typeof SessionList>["sessions"][number];
-  blocks: NonNullable<Static<typeof BlockList>["blocks"]>;
-  windows: SessionWindow[];
-  mine: boolean;
-}): Pane[] {
+// A session's panes in tab order, with detached panes last.
+function sessionPanes(one: LookupSession, mine: boolean): Pane[] {
+  const windows = one.windows ?? [];
   const order = new Map(windows.map((window, index) => [window.window_id, index]));
   const labels = new Map(windows.map((window) => [window.window_id, window.label]));
 
   const rank = (window?: string) =>
     window === undefined ? windows.length : (order.get(window) ?? windows.length);
 
-  return blocks
+  return (one.blocks ?? [])
     .toSorted((a, b) => rank(a.window_id) - rank(b.window_id))
     .map((block): Pane => ({
       block_id: block.block_id,
@@ -456,6 +593,10 @@ function sessionPanes({
       session_id: one.session_id,
       session_label: one.label,
       mine,
+      agent: liveRoot(block.records ?? [], block.foreground?.pid),
+      // A shell reports its directory with OSC 7. A pane that runs an agent directly reports none,
+      // so it gets its foreground process's directory.
+      cwd: cwdOf(block.pwd ?? block.foreground?.cwd),
     }));
 }
 
@@ -464,12 +605,16 @@ function inSession(pane: string): string[] {
   return ["-s", pane];
 }
 
-// --interactive applies the user's shell setup, such as direnv, to the command.
-function commandArgs(command: string[]): string[] {
-  return command.length === 0 ? [] : ["--interactive", "--", ...command];
+// home/agents/default.nix links the scripts the tools run into ~/.config/rex.
+async function checkInstalled(script: string, what: string): Promise<void> {
+  await access(script).catch((cause: unknown) => {
+    throw new Error(
+      `${tildify(script)} isn't installed, so Rex can't ${what}. Apply the home-manager configuration.`,
+      { cause },
+    );
+  });
 }
 
-// Agents under their session and tab, pi's session first.
 function agentTree(
   rows: { pane: Pane; line: string }[],
   worktrees: Map<string, { path: string; branch?: string }>,
@@ -538,48 +683,29 @@ export default function (pi: ExtensionAPI) {
     return rexJson(pi, SessionView, args, REX_TIMEOUT_MS, signal);
   }
 
-  // Every pane in every session, pi's own session first, with detached panes last. A session that
-  // closes meanwhile is skipped. With `tabs`, panes are in tab order and have their tab's label,
-  // which takes a session.view call per session that finding a pane doesn't need.
-  async function panes(signal?: AbortSignal, tabs = false): Promise<Pane[]> {
-    const [all, ownId] = await Promise.all([sessions(signal), ownSession(signal)]);
+  // Every pane in every session, pi's own session first, from one run of panes.lua. A session or
+  // pane that closes meanwhile is skipped.
+  async function panes(options: LookupOptions, signal?: AbortSignal): Promise<Pane[]> {
+    await checkInstalled(PANES_SCRIPT, "look up panes");
+
+    const call = ["do", ...inSession(own), "-b", own, PANES_SCRIPT];
+    const args = [...call, "--args", JSON.stringify(options)];
+    const found = await rexJson(pi, Lookup, args, LOOKUP_TIMEOUT_MS, signal, REX_TIMEOUT_MS);
+    const all = found.sessions ?? [];
 
     const ordered = [
-      ...all.filter((one) => one.session_id === ownId),
-      ...all.filter((one) => one.session_id !== ownId),
+      ...all.filter((one) => one.session_id === found.session_id),
+      ...all.filter((one) => one.session_id !== found.session_id),
     ];
 
-    const listings = await inBatches(ordered, async (one) => {
-      const args = ["block", "ls", "-s", one.session_id, "--json"];
-
-      const found = await unlessGone(
-        Promise.all([
-          rexJson(pi, BlockList, args, REX_TIMEOUT_MS, signal),
-          tabs ? view(one.session_id, signal) : undefined,
-        ]),
-      );
-
-      if (found === undefined) {
-        return undefined;
-      }
-
-      const [listed, shown] = found;
-
-      return {
-        one,
-        blocks: listed.blocks ?? [],
-        windows: shown?.windows ?? [],
-        mine: one.session_id === ownId,
-      };
-    });
-
-    return listings.flatMap((listing) => (listing === undefined ? [] : sessionPanes(listing)));
+    return ordered.flatMap((one) => sessionPanes(one, one.session_id === found.session_id));
   }
 
   // Names are block labels, which Rex doesn't keep unique. A bare name in pi's session wins,
-  // then one in any session. `session/name` picks the session.
+  // then one in any session. `session/name` picks the session. The lookup reads no pane's status,
+  // so a pane whose status lookup fails can't hide another.
   async function blockOf(target: string, signal?: AbortSignal): Promise<Pane> {
-    const all = await panes(signal);
+    const all = await panes({}, signal);
     const slash = target.lastIndexOf("/");
     const inOne = slash === -1 ? undefined : target.slice(0, slash);
     const name = slash === -1 ? target : target.slice(slash + 1);
@@ -621,24 +747,29 @@ export default function (pi: ExtensionAPI) {
     return rexJson(pi, ProgramStatus, call, REX_TIMEOUT_MS, signal);
   }
 
-  // A done or error record outlives its program, so a record counts only while the process that
-  // reported it is still in the foreground. Otherwise input would go to the shell instead.
-  async function liveRecord(pane: string, signal?: AbortSignal): Promise<StatusRecord | undefined> {
+  function processOf(pane: string, signal?: AbortSignal) {
     const call = ["block", "call", ...inSession(pane), "-b", pane, "process"];
 
-    const [status, process] = await Promise.all([
+    return rexJson(pi, Process, call, REX_TIMEOUT_MS, signal);
+  }
+
+  async function paneState(
+    pane: string,
+    signal?: AbortSignal,
+  ): Promise<{ agent?: StatusRecord; exited: boolean }> {
+    const [{ records }, process] = await Promise.all([
       programStatus(pane, signal),
-      rexJson(pi, Process, call, REX_TIMEOUT_MS, signal),
+      processOf(pane, signal),
     ]);
 
-    const root = rootRecord(status);
-    const owner = root?.owner?.pid;
+    const agent = liveRoot(records, process.foreground?.pid);
+    const exit = process.last_exit ?? undefined;
 
-    return owner !== undefined && owner === process.foreground?.pid ? root : undefined;
+    return { agent, exited: exit !== undefined };
   }
 
   async function stateOf(pane: string, signal?: AbortSignal): Promise<string | undefined> {
-    return (await liveRecord(pane, signal))?.state;
+    return (await paneState(pane, signal)).agent?.state;
   }
 
   async function agentOf(target: string, signal?: AbortSignal): Promise<Agent> {
@@ -713,23 +844,35 @@ export default function (pi: ExtensionAPI) {
   });
 
   // A session no app shows keeps its panes at 80x24, so a pane in another session splits right
-  // without a size check. pi's own session is usually the one the user sees.
+  // without a size check. pi's own session is usually the one the user sees. `horizontal` puts
+  // the new pane on the right, and `vertical` below.
   async function splitDirection(
     { anchor, mine }: Location,
     signal: AbortSignal | undefined,
-  ): Promise<string> {
+  ): Promise<"horizontal" | "vertical"> {
     if (!mine) {
-      return "right";
+      return "horizontal";
     }
 
     const args = ["block", "call", ...inSession(anchor), "-b", anchor, "size"];
     const { columns, rows } = await rexJson(pi, Size, args, REX_TIMEOUT_MS, signal);
     const pane = anchor === own ? undefined : `Pane ${anchor}`;
 
-    return splitSide(columns, rows, "rex", pane) === "right" ? "right" : "below";
+    return splitSide(columns, rows, "rex", pane) === "right" ? "horizontal" : "vertical";
   }
 
-  // A session by label or ID, or undefined if there's none.
+  function sessionCall<M extends SessionMethod>(
+    session: string | undefined,
+    method: M,
+    params: SessionParams[M],
+    signal: AbortSignal | undefined,
+  ): Promise<Static<(typeof SESSION_RESULTS)[M]>> {
+    const scope = session === undefined ? [] : ["-s", session];
+    const args = ["api", "call", ...scope, method, JSON.stringify(params)];
+
+    return rexJson(pi, SESSION_RESULTS[method], args, REX_TIMEOUT_MS, signal);
+  }
+
   async function findSession(
     target: string,
     signal: AbortSignal | undefined,
@@ -771,7 +914,6 @@ export default function (pi: ExtensionAPI) {
     return { anchor, tabName };
   }
 
-  // Where a new pane goes in pi's session, and for a split, the pane to split.
   async function ownLocation(
     params: { tab?: string },
     placement: "split" | "tab" | undefined,
@@ -807,8 +949,9 @@ export default function (pi: ExtensionAPI) {
 
     const args = ["block", "ls", "-s", id, "--json"];
     const { blocks } = await rexJson(pi, BlockList, args, REX_TIMEOUT_MS, signal);
+    const terminals = (blocks ?? []).filter((block) => block.creator_name === TERMINAL);
 
-    return (blocks ?? []).length === 0 ? "tab" : placement;
+    return terminals.length === 0 ? "tab" : placement;
   }
 
   async function placeIn(
@@ -837,29 +980,26 @@ export default function (pi: ExtensionAPI) {
     return { session: id, anchor, elsewhere: ` in tab \`${tabName}\`${ofSession}`, mine };
   }
 
-  // Parallel starts split a pane one at a time, so each sees the layout the last one left. Without a
-  // command, the pane runs the user's shell.
+  // Parallel starts split a pane one at a time, so each sees the layout the last one left.
   function splitPane(
     name: string | undefined,
     where: Location,
     cwd: string,
-    command: string[],
+    program: Program | undefined,
     signal: AbortSignal | undefined,
   ): Promise<string> {
     const { anchor } = where;
 
     return serial(`split ${anchor}`, async () => {
-      const at = ["-b", anchor, "--split", await splitDirection(where, signal)];
-      const labeled = name === undefined ? [] : ["--label", name];
-      const args = ["split", "-s", where.session, ...at, ...labeled, "--focus=false", "-c", cwd];
+      const params: SessionParams["session.new_split"] = {
+        anchor_id: anchor,
+        direction: await splitDirection(where, signal),
+        side: "after",
+        focus: false,
+        layout: paneLayout(name, cwd, program),
+      };
 
-      const created = await rexJson(
-        pi,
-        Created,
-        [...args, "--json", ...command],
-        REX_TIMEOUT_MS,
-        signal,
-      );
+      const created = await sessionCall(where.session, "session.new_split", params, signal);
 
       return firstBlock(created);
     });
@@ -870,22 +1010,13 @@ export default function (pi: ExtensionAPI) {
     name: string | undefined,
     where: Location,
     cwd: string,
-    command: string[],
+    program: Program | undefined,
     signal: AbortSignal | undefined,
   ): Promise<string> {
-    const labeled = name === undefined ? [] : [name];
-    const scope = ["-s", where.session];
-    const args = ["window", "new", ...scope, ...labeled, "--focus=false", "-c", cwd, "--json"];
-    const created = await rexJson(pi, Created, [...args, ...command], REX_TIMEOUT_MS, signal);
-    const pane = firstBlock(created);
+    const params = { window_label: name, focus: false, layout: paneLayout(name, cwd, program) };
+    const created = await sessionCall(where.session, "session.new_window", params, signal);
 
-    if (name !== undefined) {
-      await orClose(pane, () =>
-        run(["block", "rename", ...scope, pane, name], REX_TIMEOUT_MS, signal),
-      );
-    }
-
-    return pane;
+    return firstBlock(created);
   }
 
   // A new session whose first tab, named after the pane, holds only the new pane. Callers hold the
@@ -894,31 +1025,21 @@ export default function (pi: ExtensionAPI) {
     name: string | undefined,
     sessionLabel: string,
     cwd: string,
-    command: string[],
+    program: Program | undefined,
     signal: AbortSignal | undefined,
   ): Promise<{ session: string; pane: string }> {
-    const window = name === undefined ? [] : ["--window", name];
-    const args = ["new", sessionLabel, ...window, "-c", cwd, "--json", ...commandArgs(command)];
-    const created = await rexJson(pi, NewSession, args, REX_TIMEOUT_MS, signal);
+    const window = { window_label: name, layout: paneLayout(name, cwd, program) };
+    const params = { label: sessionLabel, initial_windows: [window] };
+    const created = await sessionCall(undefined, "session.create", params, signal);
     const [first] = created.initial_windows;
 
     if (first === undefined) {
       throw new Error(`Rex created session \`${sessionLabel}\` without a tab.`);
     }
 
-    const pane = firstBlock(first);
-
     madeHere.add(created.session_id);
 
-    if (name !== undefined) {
-      const scope = ["-s", created.session_id];
-
-      await orRemove(pane, created.session_id, () =>
-        run(["block", "rename", ...scope, pane, name], REX_TIMEOUT_MS, signal),
-      );
-    }
-
-    return { session: created.session_id, pane };
+    return { session: created.session_id, pane: firstBlock(first) };
   }
 
   // Counts a call that opens a pane in a session, until it ends. Returns the function that ends
@@ -949,6 +1070,7 @@ export default function (pi: ExtensionAPI) {
       await closePane(pane);
     }
 
+    // Any block, such as a forward's tunnel, keeps the session, since killing it would end that too.
     await serial(`drop ${id}`, async () => {
       const args = ["block", "ls", "-s", id, "--json"];
       const listed = await unlessGone(rexJson(pi, BlockList, args));
@@ -973,7 +1095,7 @@ export default function (pi: ExtensionAPI) {
     placement: "split" | "tab" | undefined,
     params: { session?: string; tab?: string },
     cwd: string,
-    command: string[],
+    program: Program | undefined,
     signal: AbortSignal | undefined,
   ): Promise<Placed> {
     const wanted = params.session;
@@ -981,7 +1103,7 @@ export default function (pi: ExtensionAPI) {
     if (wanted === undefined) {
       const where = await ownLocation(params, placement, signal);
 
-      return withName(name, () => openPane(name, placement, where, cwd, command, signal), signal);
+      return withName(name, () => openPane(name, placement, where, cwd, program, signal), signal);
     }
 
     return serial(`session ${wanted}`, async () => {
@@ -997,7 +1119,7 @@ export default function (pi: ExtensionAPI) {
 
           const placed = await withName(
             name,
-            () => openPane(name, into, where, cwd, command, signal),
+            () => openPane(name, into, where, cwd, program, signal),
             signal,
           );
 
@@ -1012,7 +1134,7 @@ export default function (pi: ExtensionAPI) {
       return withName(
         name,
         async () => {
-          const created = await createSession(name, sessionLabel, cwd, command, signal);
+          const created = await createSession(name, sessionLabel, cwd, program, signal);
 
           return {
             pane: created.pane,
@@ -1042,24 +1164,22 @@ export default function (pi: ExtensionAPI) {
     });
   }
 
-  // Without a name, the pane keeps Rex's default label.
+  // Without a name, the pane keeps Rex's default label. Without a program, it runs the user's shell.
   async function openPane(
     name: string | undefined,
     placement: "split" | "tab" | undefined,
     where: Location,
     cwd: string,
-    command: string[],
+    program: Program | undefined,
     signal: AbortSignal | undefined,
   ): Promise<Placed> {
-    const argv = commandArgs(command);
-
     return placement === "tab"
       ? {
-          pane: await createTab(name, where, cwd, argv, signal),
+          pane: await createTab(name, where, cwd, program, signal),
           where: `a new tab${where.elsewhere}`,
         }
       : {
-          pane: await splitPane(name, where, cwd, argv, signal),
+          pane: await splitPane(name, where, cwd, program, signal),
           where: `a new pane${where.elsewhere}`,
         };
   }
@@ -1073,7 +1193,7 @@ export default function (pi: ExtensionAPI) {
       );
     }
 
-    const taken = (await panes(signal)).find((pane) => pane.label === name);
+    const taken = (await panes({}, signal)).find((pane) => pane.label === name);
 
     if (taken !== undefined) {
       throw new Error(
@@ -1100,26 +1220,20 @@ export default function (pi: ExtensionAPI) {
     args: WorktreeActions[A],
     signal: AbortSignal | undefined,
   ): Promise<Static<T>> {
-    await access(WORKTREE_SCRIPT).catch((cause: unknown) => {
-      throw new Error(
-        `${tildify(WORKTREE_SCRIPT)} isn't installed, so Rex can't manage worktrees. Apply the home-manager configuration.`,
-        { cause },
-      );
-    });
+    await checkInstalled(WORKTREE_SCRIPT, "manage worktrees");
 
     const call = ["do", ...inSession(own), "-b", own, WORKTREE_SCRIPT, "--action", action];
+    const argv = [...call, "--args", JSON.stringify(args)];
 
-    const stdout = await run(
-      [...call, "--args", JSON.stringify(args)],
-      WORKTREE_TIMEOUT_MS,
-      signal,
-    ).catch((cause: unknown) => {
-      const failed = cause instanceof Error ? cause.cause : undefined;
+    const stdout = await rex(pi, argv, WORKTREE_TIMEOUT_MS, signal, WORKTREE_REQUEST_MS).catch(
+      (cause: unknown) => {
+        const failed = cause instanceof Error ? cause.cause : undefined;
 
-      throw failed instanceof CommandError && !failed.killed && failed.stderr !== ""
-        ? new WorktreeError(failed.stderr.replace(/^Error: /, ""), failed.exitCode, { cause })
-        : cause;
-    });
+        throw failed instanceof CommandError && !failed.killed && failed.stderr !== ""
+          ? new WorktreeError(failed.stderr.replace(/^Error: /, ""), failed.exitCode, { cause })
+          : cause;
+      },
+    );
 
     return parseOutput(schema, stdout, action);
   }
@@ -1179,7 +1293,7 @@ export default function (pi: ExtensionAPI) {
       return { id: held.found.id, release: held.release };
     }
 
-    const created = await createSession(undefined, newSessionLabel(wanted), cwd, [], signal);
+    const created = await createSession(undefined, newSessionLabel(wanted), cwd, undefined, signal);
 
     return { id: created.session, shell: created.pane, release: await holdOpen(created.session) };
   }
@@ -1235,29 +1349,73 @@ export default function (pi: ExtensionAPI) {
     return worktreeAction(WorktreeOpened, "worktree_open", args, signal);
   }
 
-  // Returns the agent's first state, or undefined if it reports none in time, as when it shows a
-  // startup dialog before its interface. A pane that closes means the agent exited.
+  // Rex keeps the pane of a program that fails quickly open, so the error shows what the agent
+  // printed before orRemove closes its pane.
+  async function startupExit(pane: string, cause?: unknown): Promise<Error> {
+    let screen: string | undefined;
+
+    try {
+      screen = await unlessGone(capture(pane, undefined));
+    } catch (error) {
+      throw new Error(
+        `The agent exited during startup, and reading its pane failed: ${errorMessage(error)}`,
+        { cause: error },
+      );
+    }
+
+    const output =
+      screen === undefined || screen.trim() === "" ? "" : trimRead(screen, STARTUP_LINES);
+
+    return new Error(`The agent exited during startup.${output}`, { cause });
+  }
+
+  // A pane that closed counts as an exit.
+  function startupState(
+    pane: string,
+    signal: AbortSignal | undefined,
+  ): Promise<{ agent?: StatusRecord; exited: boolean; cause?: unknown }> {
+    return paneState(pane, signal).catch((cause: unknown) => {
+      if (cause instanceof RexError && cause.notFound) {
+        return { exited: true, cause };
+      }
+
+      throw cause;
+    });
+  }
+
+  // The agent's first state, or undefined if it reports none in time, as when it shows a startup
+  // dialog first. The event stream starts before the first check, so a later state wakes the wait.
   async function firstState(
     pane: string,
     signal: AbortSignal | undefined,
   ): Promise<string | undefined> {
+    const followed = await follow(pane);
     const deadline = Date.now() + START_TIMEOUT_MS;
 
-    while (Date.now() < deadline) {
-      const state = await stateOf(pane, signal).catch((cause: unknown) => {
-        throw cause instanceof RexError && cause.notFound
-          ? new Error("The agent exited during startup.", { cause })
-          : cause;
-      });
+    try {
+      for (;;) {
+        const seen = followed.check();
+        const { agent, exited, cause } = await startupState(pane, signal);
 
-      if (state !== undefined) {
-        return state;
+        if (agent !== undefined) {
+          return agent.state;
+        }
+
+        if (exited) {
+          throw await startupExit(pane, cause);
+        }
+
+        const left = deadline - Date.now();
+
+        if (left <= 0) {
+          return undefined;
+        }
+
+        await followed.wait(seen, left, signal);
       }
-
-      await sleep(START_CHECK_MS, undefined, { signal });
+    } finally {
+      followed.close();
     }
-
-    return undefined;
   }
 
   async function targetOf(
@@ -1266,57 +1424,121 @@ export default function (pi: ExtensionAPI) {
   ): Promise<{ target: Target; found: Pane }> {
     const found = await blockOf(target, signal);
     const { block_id: pane, label: name } = found;
+    const { agent } = await paneState(pane, signal);
 
-    return (await stateOf(pane, signal)) === undefined
+    return agent === undefined
       ? { target: { kind: "pane", pane }, found }
       : { target: { kind: "agent", pane, name }, found };
   }
 
-  // Shells turn on bracketed paste while they read a command. The terminal would echo input typed
-  // before that, and the shell would show it again on its prompt.
-  async function shellReady(pane: string, signal: AbortSignal | undefined): Promise<void> {
-    const args = ["block", "call", ...inSession(pane), "-b", pane, "modes"];
-    const deadline = Date.now() + SHELL_TIMEOUT_MS;
+  // The exit is read first, since Rex reports it after the program's last output. The start file is
+  // read before the screen, so a screen read before the command started never counts as cleared. A
+  // pane that closed ends the wait.
+  async function readOutput(
+    pane: string,
+    startFile: string,
+    pattern: RegExp,
+    signal: AbortSignal | undefined,
+  ): Promise<{ output?: string[]; exit?: Exit }> {
+    try {
+      const exit = (await processOf(pane, signal)).last_exit ?? undefined;
+      const started = existsSync(startFile);
+      const screen = await capture(pane, signal);
 
-    while (Date.now() < deadline) {
-      const { modes } = await rexJson(pi, Modes, args, REX_TIMEOUT_MS, signal);
-
-      if (modes.some((mode) => mode.number === BRACKETED_PASTE && mode.set)) {
-        return;
-      }
-
-      await sleep(START_CHECK_MS, undefined, { signal });
+      return { output: commandOutput(screen, started), exit };
+    } catch (cause) {
+      throw cause instanceof RexError && cause.notFound
+        ? new CommandEnded(`Its pane closed before its output matched \`${pattern.source}\`.`, {
+            cause,
+          })
+        : cause;
     }
-
-    throw new Error(
-      `The shell in pane ${pane} didn't start reading input within ${SHELL_TIMEOUT_MS / 1000} seconds.`,
-    );
   }
 
+  // Reads the pane less often as time goes on. A pane event, such as its program exiting, wakes the
+  // wait early.
   async function waitOutput(
     pane: string,
-    command: string,
-    marker: string | undefined,
+    startFile: string,
     pattern: RegExp,
     seconds: number,
     signal: AbortSignal | undefined,
   ): Promise<string> {
+    const followed = await follow(pane);
     const deadline = Date.now() + seconds * 1000;
     let delay = OUTPUT_CHECK_MS;
 
-    while (Date.now() < deadline) {
-      const screen = await capture(pane, signal);
-      const line = outputOf(screen, command, marker).find((output) => pattern.test(output));
+    try {
+      for (;;) {
+        const seen = followed.check();
+        const { output, exit } = await readOutput(pane, startFile, pattern, signal);
+        const line = output?.find((one) => pattern.test(one));
 
-      if (line !== undefined) {
-        return line;
+        if (line !== undefined) {
+          return line;
+        }
+
+        if (exit !== undefined) {
+          throw new CommandEnded(exitMessage(exit, pattern.source));
+        }
+
+        const left = deadline - Date.now();
+
+        if (left <= 0) {
+          throw new Error(`no line matched \`${pattern.source}\` within ${seconds} seconds`);
+        }
+
+        await followed.wait(seen, Math.min(delay, left), signal);
+        delay = Math.min(delay * 2, MAX_OUTPUT_CHECK_MS);
       }
-
-      await sleep(delay, undefined, { signal });
-      delay = Math.min(delay * 2, MAX_OUTPUT_CHECK_MS);
+    } finally {
+      followed.close();
     }
+  }
 
-    throw new Error(`no line matched \`${pattern.source}\` within ${seconds} seconds`);
+  async function startRun(
+    params: Static<typeof RunParams>,
+    cwd: string,
+    { script, env }: { script: string; env?: Record<string, string> },
+    signal: AbortSignal | undefined,
+  ): Promise<{ pane: string; running: string }> {
+    const program = { command: [USER_SHELL, "-i", "-c", script], keepOpen: true, env };
+
+    const { pane, where } = await placePane(
+      params.label,
+      params.placement,
+      params,
+      cwd,
+      program,
+      signal,
+    );
+
+    return { pane, running: `Running \`${params.command}\` in pane \`${pane}\`, in ${where}.` };
+  }
+
+  // ANNOUNCE_START runs in the command's own shell, after that shell's startup output. The start
+  // file is needed only while the wait lasts.
+  async function runAndWait(
+    params: Static<typeof RunParams>,
+    pattern: RegExp,
+    cwd: string,
+    signal: AbortSignal | undefined,
+  ): Promise<string> {
+    const dir = await mkdtemp(join(tmpdir(), "pi-rex-run-"));
+    const startFile = join(dir, "started");
+    const script = `${ANNOUNCE_START}\n${params.command}`;
+
+    try {
+      const started = { script, env: { [STARTED_ENV]: startFile } };
+      const { pane, running } = await startRun(params, cwd, started, signal);
+      const seconds = params.timeout_seconds ?? 60;
+
+      return await matchedOutput(running, pattern.source, "rex", () =>
+        waitOutput(pane, startFile, pattern, seconds, signal),
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   }
 
   async function runInPane(
@@ -1324,41 +1546,13 @@ export default function (pi: ExtensionAPI) {
     cwd: string,
     signal: AbortSignal | undefined,
   ): Promise<string> {
-    const pattern = params.wait_for === undefined ? undefined : new RegExp(params.wait_for);
-
-    const { pane, where, made } = await placePane(
-      params.label,
-      params.placement,
-      params,
-      cwd,
-      [],
-      signal,
-    );
-
-    // The shell runs it like a typed command, so the user's shell setup, such as direnv, applies.
-    const marker = await orRemove(pane, made, async () => {
-      await shellReady(pane, signal);
-
-      const prompt = await capture(pane, signal);
-      const scope = inSession(pane);
-
-      await run(["send", ...scope, "-b", pane, "--", params.command], SEND_TIMEOUT_MS, signal);
-      await run(["send-key", ...scope, "-b", pane, "enter"], SEND_TIMEOUT_MS, signal);
-
-      return prompt.split("\n").find((line) => line.trim() !== "");
-    });
-
-    const running = `Running \`${params.command}\` in pane \`${pane}\`, in ${where}.`;
-
-    if (pattern === undefined) {
-      return `${running} Read its output with rex_read, and close it with rex_close.`;
+    if (params.wait_for !== undefined) {
+      return runAndWait(params, new RegExp(params.wait_for), cwd, signal);
     }
 
-    const seconds = params.timeout_seconds ?? 60;
+    const { running } = await startRun(params, cwd, { script: params.command }, signal);
 
-    return matchedOutput(running, pattern.source, "rex", () =>
-      waitOutput(pane, params.command, marker, pattern, seconds, signal),
-    );
+    return `${running} The pane stays open with its output after it exits. Read it with rex_read, and close it with rex_close.`;
   }
 
   // A worktree's open tab is used from any session, so a message names the tab's session when it
@@ -1435,7 +1629,7 @@ export default function (pi: ExtensionAPI) {
     const { pane, where, made } =
       placement === "worktree"
         ? await inWorktree(params, command, cwd, signal)
-        : await placePane(params.name, placement, params, cwd, command, signal);
+        : await placePane(params.name, placement, params, cwd, { command }, signal);
 
     const started = `Started ${kind} agent ${label(pane, params.name)} in ${where}.`;
     const state = await orRemove(pane, made, () => firstState(pane, signal));
@@ -1606,53 +1800,25 @@ export default function (pi: ExtensionAPI) {
     },
   });
 
-  // A shell reports its directory with OSC 7. A pane that runs an agent directly has none, so its
-  // foreground process's directory stands in.
-  async function paneCwd(call: string[], signal: AbortSignal | undefined): Promise<string> {
-    const { pwd } = await rexJson(pi, Pwd, [...call, "pwd"], REX_TIMEOUT_MS, signal);
+  function agentRow(pane: Pane): { pane: Pane; line: string } | undefined {
+    const { agent } = pane;
 
-    if (pwd !== undefined) {
-      return cwdOf(pwd);
+    if (agent === undefined) {
+      return undefined;
     }
 
-    const process = await rexJson(pi, Process, [...call, "process"], REX_TIMEOUT_MS, signal);
+    const you = pane.block_id === own ? " (you)" : "";
 
-    return cwdOf(process.foreground?.cwd);
-  }
-
-  // A pane can close between the listing and these calls, as when its agent exits, so it's skipped.
-  async function agentRow(pane: Pane, signal: AbortSignal | undefined) {
-    const call = ["block", "call", ...inSession(pane.block_id), "-b", pane.block_id];
-
-    const row = async () => {
-      const root = await liveRecord(pane.block_id, signal);
-
-      if (root === undefined) {
-        return undefined;
-      }
-
-      const cwd = await paneCwd(call, signal);
-      const you = pane.block_id === own ? " (you)" : "";
-
-      return {
-        pane,
-        line: [
-          `${pane.label ?? "-"}${you}`,
-          pane.block_id,
-          root.effective_app ?? "-",
-          root.state,
-          cwd,
-        ].join("  "),
-      };
+    return {
+      pane,
+      line: [
+        `${pane.label ?? "-"}${you}`,
+        pane.block_id,
+        agent.effective_app ?? "-",
+        agent.state,
+        pane.cwd,
+      ].join("  "),
     };
-
-    return row().catch((cause: unknown) => {
-      if (cause instanceof RexError && cause.notFound) {
-        return undefined;
-      }
-
-      throw cause;
-    });
   }
 
   const agentsTool = defineTool({
@@ -1663,9 +1829,8 @@ export default function (pi: ExtensionAPI) {
     promptSnippet: "List the agents running in Rex, in every session",
     parameters: Type.Object({}),
     async execute(_toolCallId, _params, signal) {
-      const [all, worktrees] = await Promise.all([panes(signal, true), worktreeTabs()]);
-      const rows = await inBatches(all, (pane) => agentRow(pane, signal));
-      const found = rows.filter((row) => row !== undefined);
+      const [all, worktrees] = await Promise.all([panes({ agents: true }, signal), worktreeTabs()]);
+      const found = all.flatMap((pane) => agentRow(pane) ?? []);
 
       return text(
         found.length === 0 ? "No agents are running in Rex." : agentTree(found, worktrees),
@@ -1707,10 +1872,11 @@ export default function (pi: ExtensionAPI) {
     name: "rex_run",
     label: "Rex Run",
     description:
-      "Run a shell command in a new Rex pane next to yours, in a new tab, or in another session, where the user can watch it. With `wait_for`, wait until its output matches. The user's focus stays where it is.",
+      "Run a shell command in a new Rex pane next to yours, in a new tab, or in another session, where the user can watch it. It runs in the user's interactive shell, with that shell's syntax, aliases and direnv. The pane stays open with the output after the command exits, with no shell to type into. With `wait_for`, wait until a line of its output matches, or until the command exits first, which reports its exit status. The user's focus stays where it is.",
     promptSnippet: "Run a command in a new Rex pane the user can watch",
     promptGuidelines: [
       "Use rex_run for a command the user should see in Rex, such as a dev server. Run commands only you need with bash or background tasks.",
+      "A rex_run pane stays open after its command exits, so close it with rex_close once its output isn't needed.",
     ],
     parameters: RunParams,
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {

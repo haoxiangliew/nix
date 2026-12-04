@@ -30,7 +30,7 @@ prerequisites: [haoxiangliew/silverblue](https://github.com/haoxiangliew/silverb
 on a fresh install, `home-manager` isn't in `$PATH` yet
 
 ```bash
-nix run home-manager/release-26.05 -- switch --flake .#$USER@$HOSTNAME
+nix run home-manager/release-26.11 -- switch --flake .#$USER@$HOSTNAME
 ```
 
 after that, `home-manager switch --flake .#$USER@$HOSTNAME` is enough
@@ -83,7 +83,7 @@ prerequisites:
 on a fresh install, `darwin-rebuild` isn't in `$PATH` yet
 
 ```bash
-sudo -H nix run github:LnL7/nix-darwin/nix-darwin-26.05#darwin-rebuild -- switch --flake .#$USER@$HOSTNAME
+sudo -H nix run github:LnL7/nix-darwin/nix-darwin-26.11#darwin-rebuild -- switch --flake .#$USER@$HOSTNAME
 ```
 
 after that, `sudo darwin-rebuild switch --flake .#$USER@$HOSTNAME` is enough

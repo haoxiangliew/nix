@@ -257,7 +257,10 @@ local function lock(path, wait)
 
     if holder_gone(holder) or abandoned then
       break_lock(path, holder, inode)
+    elseif rex.sleep ~= nil then
+      rex.sleep(wait.poll)
     else
+      -- An action from the configuration has no rex.sleep.
       exec({ "sleep", tostring(wait.poll) })
     end
   until os.time() >= deadline
@@ -267,7 +270,6 @@ local function lock(path, wait)
   )
 end
 
--- Runs fn while holding the lock at path, and returns its result.
 local function with_lock(path, wait, fn)
   lock(path, wait)
 
@@ -356,23 +358,29 @@ local function in_session(method, args)
   return call(method, args)
 end
 
+-- A session method's result, or nil once the session is gone, which in_session treats as an error.
+local function session_result(method, session_id)
+  local ok, err = attach(session_id)
+  local result = nil
+
+  if ok then
+    result, err = rex.call(method, { session_id = session_id })
+  end
+
+  if result == nil and not gone(err) then
+    fail(("%s of %s failed: %s"):format(method, session_id, tostring(err)))
+  end
+
+  return result
+end
+
 -- Views by session, or false for a session Rex says is gone.
 local function viewer()
   local views = {}
 
   return function(session_id)
     if views[session_id] == nil then
-      local view, err = attach(session_id)
-
-      if view then
-        view, err = rex.call("session.view", { session_id = session_id })
-      end
-
-      if view == nil and error_code(err) ~= "session_not_found" then
-        fail(("Looking up session %s failed: %s"):format(session_id, tostring(err)))
-      end
-
-      views[session_id] = view or false
+      views[session_id] = session_result("session.view", session_id) or false
     end
 
     return views[session_id]
@@ -411,16 +419,20 @@ local function window_of_block(view, block_id)
   return nil
 end
 
--- A pane's processes, or nil once the pane or its session is gone.
-local function processes(session_id, block_id)
+-- A terminal method's result, or nil once the pane or its session is gone.
+local function terminal(session_id, block_id, method)
   local where = { session_id = session_id, block_id = block_id }
-  local result, err = rex.block.call(TERMINAL, "process", where)
+  local result, err = rex.block.call(TERMINAL, method, where)
 
   if result == nil and not gone(err) then
-    fail(("Looking up the processes in pane %s failed: %s"):format(block_id, tostring(err)))
+    fail(("Looking up %s of pane %s failed: %s"):format(method, block_id, tostring(err)))
   end
 
   return result
+end
+
+local function processes(session_id, block_id)
+  return terminal(session_id, block_id, "process")
 end
 
 -- Where a pane's terminal is, or nil when Rex doesn't know. The second value is true when the pane
@@ -430,7 +442,6 @@ local function block_cwd(session_id, block_id)
     return nil
   end
 
-  local where = { session_id = session_id, block_id = block_id }
   local process = processes(session_id, block_id)
 
   if process == nil then
@@ -441,14 +452,10 @@ local function block_cwd(session_id, block_id)
     return process.foreground.cwd
   end
 
-  local pwd, pwd_err = rex.block.call(TERMINAL, "pwd", where)
+  local pwd = terminal(session_id, block_id, "pwd")
 
   if pwd == nil then
-    if gone(pwd_err) then
-      return nil, true
-    end
-
-    fail(("Looking up the directory of pane %s failed: %s"):format(block_id, tostring(pwd_err)))
+    return nil, true
   end
 
   if pwd.pwd ~= nil then
@@ -521,9 +528,11 @@ return {
   own_pid = own_pid,
   call = call,
   gone = gone,
+  terminal = terminal,
   processes = processes,
   attach = attach,
   in_session = in_session,
+  session_result = session_result,
   viewer = viewer,
   window_in = window_in,
   window_of_block = window_of_block,

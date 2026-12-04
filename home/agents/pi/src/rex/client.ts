@@ -11,6 +11,13 @@ import { CommandError, parseOutput, runCommand, readLines } from "../lib/core/in
 
 export const REX_TIMEOUT_MS = 2000;
 
+// Rex's --timeout ends a slow call with a message about what timed out. The process gets this much
+// longer before pi kills it, in case Rex hangs.
+const BACKSTOP_MS = 1000;
+
+// Other blocks, such as `rex forward` tunnels, aren't panes and have none of a terminal's methods.
+export const TERMINAL = "com.superlogical.terminal";
+
 // The CLI of the server this terminal belongs to. nix-darwin drops its directory from PATH.
 const REX = process.env.REX_BIN_DIR === undefined ? "rex" : join(process.env.REX_BIN_DIR, "rex");
 
@@ -37,6 +44,7 @@ export class RexError extends Error {
 const Block = Type.Object({
   block_id: Type.String(),
   label: Type.Optional(Type.String()),
+  creator_name: Type.Optional(Type.String()),
   window_id: Type.Optional(Type.String()),
 });
 
@@ -84,7 +92,6 @@ export const SessionView = Type.Object({
 
 export type SessionWindow = NonNullable<Static<typeof SessionView>["windows"]>[number];
 
-// What worktree.lua's actions return.
 export const WorktreeOpened = Type.Object({
   path: Type.String(),
   branch: Type.Optional(Type.String()),
@@ -123,12 +130,51 @@ export type StatusRecord = Static<typeof StatusRecord>;
 
 export const ProgramStatus = Type.Object({ records: Type.Array(StatusRecord) });
 
+// panes.lua's result. Rex encodes an empty Lua table as an object, so the script leaves empty lists
+// out.
+export const Lookup = Type.Object({
+  // The session that holds pi's pane.
+  session_id: Type.String(),
+  sessions: Type.Optional(
+    Type.Array(
+      Type.Object({
+        session_id: Type.String(),
+        label: Type.Optional(Type.String()),
+        // With `agents`, in tab order.
+        windows: Type.Optional(
+          Type.Array(
+            Type.Object({ window_id: Type.String(), label: Type.Optional(Type.String()) }),
+          ),
+        ),
+        blocks: Type.Optional(
+          Type.Array(
+            Type.Object({
+              block_id: Type.String(),
+              label: Type.Optional(Type.String()),
+              // Left out for a detached pane.
+              window_id: Type.Optional(Type.String()),
+              // With `agents`.
+              records: Type.Optional(Type.Array(StatusRecord)),
+              foreground: Type.Optional(
+                Type.Object({ pid: Type.Number(), cwd: Type.Optional(Type.String()) }),
+              ),
+              // With `agents`, as a file:// URL, for a pane with records whose shell reported one.
+              pwd: Type.Optional(Type.String()),
+            }),
+          ),
+        ),
+      }),
+    ),
+  ),
+});
+
+export type Lookup = Static<typeof Lookup>;
+
 export const Created = Type.Object({
   window_id: Type.Optional(Type.String()),
   block_ids: Type.Array(Type.String(), { minItems: 1 }),
 });
 
-// `rex new --json` prints the session and its first tab, with its one pane.
 export const NewSession = Type.Object({
   session_id: Type.String(),
   initial_windows: Type.Array(Created, { minItems: 1 }),
@@ -136,18 +182,19 @@ export const NewSession = Type.Object({
 
 export const Size = Type.Object({ columns: Type.Number(), rows: Type.Number() });
 
-// A file:// URL when the shell reports it with OSC 7, and left out until something reports one.
-export const Pwd = Type.Object({ pwd: Type.Optional(Type.String()) });
-
-export const Modes = Type.Object({
-  modes: Type.Array(Type.Object({ number: Type.Number(), set: Type.Boolean() })),
-});
-
 // Rex leaves out the foreground process, or sends null, when it can't tell.
 export const Process = Type.Object({
   foreground: Type.Optional(
     Type.Union([
       Type.Object({ pid: Type.Number(), cwd: Type.Optional(Type.String()) }),
+      Type.Null(),
+    ]),
+  ),
+  // Null or left out while the program runs. The code is -1 when it has none, as when a signal
+  // ended it.
+  last_exit: Type.Optional(
+    Type.Union([
+      Type.Object({ exit_code: Type.Number(), error: Type.Optional(Type.String()) }),
       Type.Null(),
     ]),
   ),
@@ -352,24 +399,32 @@ export function firstBlock({ block_ids: [block] }: Static<typeof Created>): stri
   return block;
 }
 
+function timeoutFlag(ms: number): string[] {
+  return ["--timeout", `${ms}ms`];
+}
+
+/** `timeout` limits the whole command. `request` limits each request, for a script that makes many. */
 export async function rex(
   pi: Exec,
   args: string[],
   timeout = REX_TIMEOUT_MS,
   signal?: AbortSignal,
+  request = timeout,
 ): Promise<string> {
   const call = `rex ${args.slice(0, 2).join(" ")}`;
+  const argv = [...timeoutFlag(request), ...args];
 
   // Warns that a killed send may have reached the terminal.
   try {
-    return await runCommand(pi, REX, args, { call, timeout, signal });
+    return await runCommand(pi, REX, argv, { call, timeout: timeout + BACKSTOP_MS, signal });
   } catch (error) {
     if (!(error instanceof CommandError)) {
       throw error;
     }
 
     const sent =
-      error.killed && (SENDS.has(args[0] ?? "") || (args[0] === "api" && args[2] === SEND_METHOD))
+      error.killed &&
+      (SENDS.has(args[0] ?? "") || (args[0] === "api" && args.includes(SEND_METHOD)))
         ? ". That doesn't prove it wasn't delivered, so read the terminal before sending again"
         : "";
 
@@ -385,8 +440,9 @@ export async function rexJson<T extends TSchema>(
   args: string[],
   timeout = REX_TIMEOUT_MS,
   signal?: AbortSignal,
+  request = timeout,
 ): Promise<Static<T>> {
-  const stdout = await rex(pi, args, timeout, signal);
+  const stdout = await rex(pi, args, timeout, signal, request);
 
   return parseOutput(schema, stdout, `rex ${args.slice(0, 2).join(" ")}`);
 }
@@ -401,9 +457,9 @@ export function subscribe(
   onEvent: (event: PaneEvent) => void,
   onFail: (error: Error) => void,
 ): Promise<Subscription> {
-  const child = spawn(REX, ["events", "-s", session, "--json"], {
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  // Rex's --timeout limits only connecting and starting the stream.
+  const args = [...timeoutFlag(REX_TIMEOUT_MS), "events", "-s", session, "--json"];
+  const child = spawn(REX, args, { stdio: ["ignore", "pipe", "pipe"] });
 
   return new Promise((resolve, reject) => {
     let started = false;
@@ -434,7 +490,7 @@ export function subscribe(
 
     const timer = setTimeout(
       () => fail(new Error("Rex didn't start the event stream")),
-      REX_TIMEOUT_MS,
+      REX_TIMEOUT_MS + BACKSTOP_MS,
     );
 
     child.on("error", fail);

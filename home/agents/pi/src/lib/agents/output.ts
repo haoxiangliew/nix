@@ -48,9 +48,13 @@ export function trimRead(read: string, lines: number): string {
   return `${note}\n\n${output.content}`;
 }
 
+/** Ends a wait for output because the command no longer runs. Its message says what to do next. */
+export class CommandEnded extends Error {}
+
 /**
  * Reports the line `wait` finds in a running command's output. The command keeps running, so a
- * failed wait names the `<tools>_read` and `<tools>_close` tools that can check on it.
+ * failed wait names the `<tools>_read` and `<tools>_close` tools that can check on it, unless the
+ * wait ended with CommandEnded.
  */
 export async function matchedOutput(
   running: string,
@@ -59,6 +63,10 @@ export async function matchedOutput(
   wait: () => Promise<string>,
 ): Promise<string> {
   const line = await wait().catch((cause: unknown) => {
+    if (cause instanceof CommandEnded) {
+      throw new Error(`${running} ${cause.message}`, { cause });
+    }
+
     throw new Error(
       `${running} Waiting for its output failed: ${errorMessage(cause)}. The command still runs there. Read it with ${tools}_read, or close it with ${tools}_close.`,
       { cause },

@@ -32,7 +32,7 @@ let
   # error. On macOS, awake turns the display off when the lid closes, which
   # locks the screen, so there is no lid check.
   nobodyAtConsole =
-    if pkgs.stdenv.isDarwin then
+    if pkgs.stdenv.hostPlatform.isDarwin then
       ''
         users=$(/usr/sbin/ioreg -n Root -d1 -a | /usr/bin/plutil -extract IOConsoleUsers json -o - -) || {
           echo "ssh-agent-choice: couldn't read the console users from ioreg" >&2
@@ -127,7 +127,7 @@ in
   };
 
   config = {
-    home.packages = lib.optional pkgs.stdenv.isDarwin rexForward;
+    home.packages = lib.optional pkgs.stdenv.hostPlatform.isDarwin rexForward;
 
     # `rex forward ssh-agent` reaches a pane through the SSH_AUTH_SOCK Rex gives
     # it, so a Rex pane keeps that socket.

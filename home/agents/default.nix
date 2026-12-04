@@ -178,32 +178,76 @@ let
     + (old.preInstall or "");
   });
 
+  # Home Manager's merge replaces a fixed path in place. A store path changes with the package, and
+  # the old one would stay in settings.json after a failed activation.
+  piLocalPackages = {
+    "pi-subagents" = subagents;
+    "pi-better-background-tasks" = backgroundTasks;
+    "pi-permission-system" = permissionSystem;
+    "prompt-sections.ts" = ./pi/src/prompt-sections.ts;
+  };
+
+  # pi resolves a relative path from settings.json.
+  piLocal = lib.mapAttrs (name: _: "packages/${name}") piLocalPackages;
+
+  # Each generation links this list, so the next one can tell which packages left it.
+  piDeclaredPackages = pkgs.writeText "pi-declared-packages.json" (
+    builtins.toJSON config.programs.pi-coding-agent.settings.packages
+  );
+
+  piDeclaredPackagesFile = "${config.programs.pi-coding-agent.configDir}/declared-packages.json";
+
+  # Home Manager's merge keeps every package settings.json lists, in its order. This runs after it
+  # and puts the declared packages last, in their declared order, so prompt-sections.ts stays last.
+  # It drops the packages the last generation declared and this one doesn't. $2 is the last
+  # generation, or empty on the first activation.
+  orderPiPackages = pkgs.writeShellScript "order-pi-packages" ''
+    set -euo pipefail
+
+    settings="$1"
+    declared="$(<${piDeclaredPackages})"
+    previous='[]'
+    previous_file="$2"/home-files/${
+      lib.escapeShellArg config.home.file.${piDeclaredPackagesFile}.target
+    }
+
+    if [[ -n $2 && -e $previous_file ]]; then
+      previous="$(<"$previous_file")"
+    fi
+
+    output="$(mktemp "$settings.XXXXXX")"
+    trap 'rm -f "$output"' EXIT
+
+    ${lib.getExe pkgs.jq} --argjson declared "$declared" --argjson previous "$previous" '
+      .packages |= (map(select((.source? // .)
+        | IN(($declared + $previous)[] | .source? // .) | not)) + $declared)
+    ' "$settings" > "$output"
+
+    mv -f "$output" "$settings"
+    trap - EXIT
+  '';
+
   talkPrompt = "Help the user without changing any files. You can read files and run commands, but don't run commands that create, edit, or delete files. Suggest changes instead of making them.";
 
   integrationAgents = {
     claude-code = {
       target = "claude";
-      after = [ "mergeClaudeCodeSettings" ];
+      after = [ "claudeCodeSettings" ];
     };
     codex = {
       target = "codex";
-      after = [ "mergeCodexSettings" ];
+      after = [ "codexMutableSettings" ];
     };
     pi-coding-agent = {
       target = "pi";
-      after = [ "mergePiSettings" ];
+      after = [ "orderPiPackages" ];
     };
   };
 
   # hasCask = name: lib.any (cask: cask.name == name) (osConfig.homebrew.casks or [ ]);
-
-  mutableConfig = import ./mutableConfig.nix { inherit config lib pkgs; };
 in
 
 {
-  # TODO: remove once the home-manager release branch includes programs.pi-coding-agent
-  imports = [ "${inputs.home-manager-master}/modules/programs/pi-coding-agent.nix" ];
-
   options.programs =
     lib.recursiveUpdate
       (lib.genAttrs (lib.attrNames integrationAgents) (
@@ -249,23 +293,19 @@ in
           # https://pi.dev/docs/latest/environment-variables
           PI_CACHE_RETENTION = "long";
         };
-        packages = [
-          pkgs.llm-agents.herdr
-        ]
-        ++ lib.optional pkgs.stdenv.isDarwin rex;
+        packages = lib.optional pkgs.stdenv.hostPlatform.isDarwin rex;
       }
-      (mutableConfig.mutableJson {
-        name = "mergeClaudeCodeSettings";
-        file = "${config.programs.claude-code.configDir}/settings.json";
-      })
-      (mutableConfig.mutableToml {
-        name = "mergeCodexSettings";
-        file = ".codex/config.toml";
-      })
-      (mutableConfig.mutableJson {
-        name = "mergePiSettings";
-        file = "${config.programs.pi-coding-agent.configDir}/settings.json";
-      })
+      {
+        activation.orderPiPackages = lib.hm.dag.entryAfter [ "piCodingAgentMutableSettings" ] ''
+          run ${orderPiPackages} ${lib.escapeShellArg "${config.programs.pi-coding-agent.configDir}/settings.json"} "''${oldGenPath-}"
+        '';
+        file.${piDeclaredPackagesFile}.source = piDeclaredPackages;
+      }
+      {
+        file = lib.concatMapAttrs (name: source: {
+          "${config.programs.pi-coding-agent.configDir}/${piLocal.${name}}".source = source;
+        }) piLocalPackages;
+      }
       {
         file."${config.programs.pi-coding-agent.configDir}/skills".source =
           pkgs.linkFarm "pi-skills" config.programs.pi-coding-agent.skills;
@@ -386,7 +426,7 @@ in
         file."${config.programs.pi-coding-agent.configDir}/subagents.json".source =
           (pkgs.formats.json { }).generate "subagents.json"
             {
-              excludedExtensionPackages = [ "${backgroundTasks}" ];
+              excludedExtensionPackages = [ piLocal.pi-better-background-tasks ];
             };
       }
       {
@@ -469,7 +509,7 @@ in
       };
     };
 
-    xdg.configFile."herdr/config.toml".source = (pkgs.formats.toml { }).generate "herdr-config.toml" {
+    programs.herdr.settings = {
       onboarding = false;
       theme.name = "dracula";
       worktrees.directory = "~/Developer/.herdr/worktrees";
@@ -508,8 +548,13 @@ in
 
     programs = {
       mcp.enable = true;
+      herdr = {
+        enable = true;
+        package = pkgs.llm-agents.herdr;
+      };
       claude-code = {
         enable = true;
+        mutableSettings = true;
         enableMcpIntegration = true;
         package = pkgs.llm-agents.claude-code;
         settings = {
@@ -529,6 +574,7 @@ in
       };
       codex = {
         enable = true;
+        mutableSettings = true;
         enableMcpIntegration = true;
         package = pkgs.llm-agents.codex;
         settings = {
@@ -551,6 +597,7 @@ in
       };
       pi-coding-agent = {
         enable = true;
+        mutableSettings = true;
         package = piPackage;
         settings = {
           theme = "light/dracula-pro";
@@ -587,15 +634,15 @@ in
           skills = [ "-${config.home.homeDirectory}/.agents/skills/rex" ];
           packages = [
             "npm:pi-web-access"
-            "${subagents}"
-            "${backgroundTasks}"
-            "${permissionSystem}"
+            piLocal.pi-subagents
+            piLocal.pi-better-background-tasks
+            piLocal.pi-permission-system
             "npm:pi-pigment"
             "npm:@juicesharp/rpiv-ask-user-question"
             "npm:@narumitw/pi-btw"
             "npm:pi-rewind-hook"
             "npm:pi-context-view"
-            "${./pi/src/prompt-sections.ts}"
+            piLocal."prompt-sections.ts"
           ];
         };
         models.providers = {
