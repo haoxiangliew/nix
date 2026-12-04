@@ -657,10 +657,11 @@ in
             apiKey = "ollama";
             models = [
               {
-                id = "inkling-2-mini";
+                id = "qwen4:35b-a3b";
                 reasoning = true;
                 thinkingLevelMap = {
                   off = "none";
+                  minimal = null;
                   xhigh = "xhigh";
                   max = "max";
                 };
