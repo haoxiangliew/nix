@@ -6,8 +6,7 @@
   home = {
     packages = with pkgs; [
       awake
-      unstable.ioskeley-mono.standard
-      unstable.ioskeley-mono.term
+      jetbrains-mono
       nerd-fonts.symbols-only
       font-awesome
       material-design-icons
@@ -17,7 +16,7 @@
   fonts.fontconfig = {
     enable = true;
     defaultFonts.monospace = [
-      "Ioskeley Mono"
+      "JetBrains Mono"
       "Symbols Nerd Font Mono"
     ];
   };
@@ -84,7 +83,7 @@
     ghostty = {
       enable = true;
       settings = {
-        font-family = "Ioskeley Mono Term";
+        font-family = "JetBrains Mono";
 
         font-thicken = true;
 
