@@ -14,6 +14,7 @@ import {
   childNodes,
   cooked,
   declarations,
+  declaredFunction,
   functions,
   hasBlock,
   isFunction,
@@ -50,8 +51,8 @@ const requiredOptionalFields = requiredOptionalGroups.flat();
 
 const protectedFields = ["cc_version", "cc_entrypoint", "cc_gateway", ...requiredOptionalFields];
 
-// Name matching is only a necessary filter. Keep shadowed spellings here;
-// functionBridges/functionFlows still prove the actual lexical references.
+// Matches by name only, so shadowed names stay in. functionBridges and functionFlows check the
+// real references.
 function relatedFunctions(
   js: JavaScript,
   module: Program,
@@ -155,7 +156,7 @@ function suffix(node: AnyNode): string[] {
   const value = node.consequent;
   const literals = value.type === "TemplateLiteral" ? value.quasis.map(cooked) : [text(value)];
 
-  // NUL stands for one whole interpolated value. Reject literals that already contain NUL.
+  // NUL marks each interpolated value in the join below.
   if (literals.some((literal) => literal.includes("\0"))) {
     throw new Error("Claude CLI attribution literal changed. Request blocked.");
   }
@@ -163,7 +164,31 @@ function suffix(node: AnyNode): string[] {
   return attributionEntries(literals.join("\0")).map(([field]) => field);
 }
 
-function entrypoint(node: AnyNode): void {
+function isBareCall(node: AnyNode): node is CallExpression {
+  return (
+    node.type === "CallExpression" &&
+    !node.optional &&
+    node.arguments.length === 0 &&
+    node.callee.type === "Identifier"
+  );
+}
+
+function entrypointBody(js: JavaScript, module: Program, node: AnyNode): Expression {
+  if (!isBareCall(node)) {
+    throw new Error("Claude CLI entrypoint selection changed. Request blocked.");
+  }
+
+  const target = js.resolveFunction(module, node.callee);
+  const fn = target && declaredFunction(target);
+
+  if (!fn || fn.params.length !== 0 || fn.body.body.length !== 1) {
+    throw new Error("Claude CLI entrypoint selection changed. Request blocked.");
+  }
+
+  return tail(fn);
+}
+
+function entrypoint(js: JavaScript, module: Program, node: AnyNode): void {
   const alternatives: AnyNode[] = [];
 
   function flatten(value: AnyNode): void {
@@ -175,7 +200,7 @@ function entrypoint(node: AnyNode): void {
     }
   }
 
-  flatten(node);
+  flatten(entrypointBody(js, module, node));
   const fallback = alternatives.pop();
   const environment = alternatives.pop();
 
@@ -189,11 +214,7 @@ function entrypoint(node: AnyNode): void {
   }
 
   for (const host of alternatives) {
-    if (
-      host.type !== "CallExpression" ||
-      host.arguments.length !== 0 ||
-      !["Identifier", "MemberExpression"].includes(host.callee.type)
-    ) {
+    if (!isBareCall(host)) {
       throw new Error("Claude CLI host entrypoint selection changed. Request blocked.");
     }
   }
@@ -332,7 +353,6 @@ function optionalGroup(body: BlockStatement, value: Expression): string[] {
     '($backend === "gateway" || $enabled) && !$foreign ? ` cc_gateway=${$enabled ? "1" : "env"};` : ""',
   );
 
-  // Allow new cc_* groups that don't reuse a known field name.
   const extension = fields.every(
     (field) => field.startsWith("cc_") && !protectedFields.includes(field),
   );
@@ -390,7 +410,7 @@ function validateBuilder(
   const body = fn.body;
   const { prefix, versionId, entrypointId, optional } = templateBindings(template);
   versionBinding(fn, versionId, version);
-  entrypoint(valueOf(body, entrypointId));
+  entrypoint(js, module, valueOf(body, entrypointId));
   optionalFields(js, module, body, optional);
   const result = declaration(body, template);
 

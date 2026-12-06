@@ -7,7 +7,6 @@ import type {
   Identifier,
   IfStatement,
   ObjectExpression,
-  Pattern,
   Property,
   Program,
   Statement,
@@ -22,6 +21,7 @@ import {
   capture,
   childNodes,
   cooked,
+  declarations,
   declaredFunction,
   functions,
   hasBlock,
@@ -69,18 +69,9 @@ function body(root: AnyNode, lexical: Lexical, visit?: (node: AnyNode) => void):
 }
 
 function declarator(context: Body, id: Identifier): VariableDeclarator | undefined {
-  const declarations = context.bindings.get(id.name);
+  const matches = context.bindings.get(id.name);
 
-  return declarations && one(declarations, `binding ${id.name}`);
-}
-
-// Only discovery uses this. A matching spelling doesn't prove a lexical binding, so it keeps every
-// possible declaration. binding() still rejects ambiguous or shadowed ids.
-function hasStringInitializer(context: Body, id: AnyNode): boolean {
-  return (
-    id.type === "Identifier" &&
-    (context.bindings.get(id.name)?.some((declaration) => isString(declaration.init)) ?? false)
-  );
+  return matches && one(matches, `binding ${id.name}`);
 }
 
 function binding(context: Body, id: AnyNode): Expression | undefined {
@@ -135,10 +126,6 @@ function returned(node: Statement): Expression | undefined {
   }
 
   return node.type === "ReturnStatement" ? (node.argument ?? undefined) : undefined;
-}
-
-function isString(node: AnyNode | null | undefined): boolean {
-  return !!node && !!stringLiteral(node);
 }
 
 function promptBranches(
@@ -208,38 +195,6 @@ function recordedOverride(context: Body, node: Statement, options: Identifier): 
   );
 }
 
-interface Triple {
-  id: Pattern;
-  elements: Identifier[];
-}
-
-function promptTriples(context: Body): Triple[] {
-  const triples: Triple[] = [];
-
-  for (const node of scope(context.root)) {
-    if (node.type !== "VariableDeclarator" || node.init?.type !== "ArrayExpression") {
-      continue;
-    }
-
-    const elements = node.init.elements.filter(
-      (id): id is Identifier => id?.type === "Identifier" && hasStringInitializer(context, id),
-    );
-
-    if (node.init.elements.length === 3 && elements.length === 3) {
-      triples.push({ id: node.id, elements });
-    }
-  }
-
-  return triples;
-}
-
-function sameTriple(context: Body, triple: Triple, ids: AnyNode[]): boolean {
-  return (
-    ids.every((id) => triple.elements.some((element) => context.sameBinding(id, element))) &&
-    ids.every((id, index) => ids.findIndex((other) => context.sameBinding(id, other)) === index)
-  );
-}
-
 function verifySelector(
   context: Body,
   statements: Statement[],
@@ -252,8 +207,7 @@ function verifySelector(
   }
 
   for (const prefix of statements.slice(0, -2)) {
-    // Provider-specific early returns may select the same default prompt.
-    // The `recorded` override is allowed but is not the default prompt.
+    // Provider-specific branches may return the default prompt early.
     const result =
       prefix.type === "IfStatement" && !prefix.alternate ? returned(prefix.consequent) : undefined;
 
@@ -275,7 +229,11 @@ function builtin(context: Body, node: AnyNode, expected: string): boolean {
   );
 }
 
-function initializesSet(context: Body, node: AnyNode, array: Triple): node is VariableDeclarator {
+function initializesSet(
+  context: Body,
+  node: AnyNode,
+  array: VariableDeclarator,
+): node is VariableDeclarator {
   if (node.type !== "VariableDeclarator" || !node.init) {
     return false;
   }
@@ -289,7 +247,7 @@ function initializesSet(context: Body, node: AnyNode, array: Triple): node is Va
   );
 }
 
-function verifyPromptSet(context: Body, fns: BlockFunction[], array: Triple): void {
+function verifyPromptSet(context: Body, fns: BlockFunction[], array: VariableDeclarator): void {
   const sets = [...scope(context.root)].filter((node) => initializesSet(context, node, array));
   const set = one(sets, "identity prompt set");
 
@@ -313,19 +271,56 @@ function verifyPromptSet(context: Body, fns: BlockFunction[], array: Triple): vo
   one(predicates, "identity prompt membership predicate");
 }
 
-function constant(context: Body, id: AnyNode): string {
-  return text(present(binding(context, id), "identity prompt constant"));
+function literalArray(node: Expression | null | undefined): string[] | undefined {
+  if (node?.type !== "ArrayExpression") {
+    return undefined;
+  }
+
+  const values: string[] = [];
+
+  for (const element of node.elements) {
+    const value = element ? stringLiteral(element) : undefined;
+
+    if (value === undefined) {
+      return undefined;
+    }
+
+    values.push(value);
+  }
+
+  return values;
+}
+
+function promptArray(module: Program, values: readonly string[]): VariableDeclarator {
+  const arrays = declarations(module).filter((node) => {
+    const literals = literalArray(node.init);
+
+    return (
+      !!literals &&
+      literals.length === values.length &&
+      new Set(literals).size === literals.length &&
+      values.every((value) => literals.includes(value))
+    );
+  });
+
+  return one(arrays, "identity prompt array");
+}
+
+interface ModuleContext {
+  globals: Body;
+  fns: BlockFunction[];
 }
 
 function promptSelector(
+  js: JavaScript,
+  module: Program,
   fn: FunctionDeclaration,
-  triples: Triple[],
-  context: Body,
-  fns: BlockFunction[],
+  context: (root: Program) => ModuleContext,
 ): string[] {
+  const { globals } = context(module);
   const options = syncParameter(fn);
 
-  if (!options || triples.length === 0) {
+  if (!options) {
     return [];
   }
 
@@ -333,47 +328,42 @@ function promptSelector(
   const last = statements.at(-1);
   const fallback = last && returned(last);
 
-  if (!fallback || !hasStringInitializer(context, fallback)) {
-    return [];
-  }
-
   const branches = statements.filter(
     (node): node is IfStatement =>
-      node.type === "IfStatement" && member(context, node.test, options, "isNonInteractive"),
+      node.type === "IfStatement" && member(globals, node.test, options, "isNonInteractive"),
   );
 
-  if (branches.length === 0) {
+  if (!fallback || branches.length === 0) {
     return [];
   }
 
   const branch = one(branches, "identity non-interactive branch");
-  const choices = promptBranches(context, branch.consequent, options);
+  const choices = promptBranches(globals, branch.consequent, options);
 
   if (!choices) {
     return [];
   }
 
-  const ids = [fallback, ...choices];
+  const constant = (id: AnyNode) =>
+    present(js.stringConstant(module, id), "identity prompt constants");
 
-  const arrays = triples.filter(
-    (triple) =>
-      sameTriple(context, triple, ids) &&
-      triple.elements.every((id) => isString(binding(context, id))),
-  );
+  const prompt = constant(fallback);
+  const constants = [prompt, ...choices.map(constant)];
+  const values = constants.map(({ value }) => value);
 
-  if (!arrays.length) {
-    return [];
-  }
-
-  const array = one(arrays, "identity prompt triple");
-  verifySelector(context, statements, branch, options, fallback);
-  verifyPromptSet(context, fns, array);
-
-  if (new Set(array.elements.map((id) => constant(context, id))).size !== 3) {
+  if (
+    constants.some(({ module: home, value }) => !value || home !== prompt.module) ||
+    new Set(values).size !== values.length
+  ) {
     blocked("identity prompt constants");
   }
 
-  return [constant(context, fallback)];
+  const array = promptArray(prompt.module, values);
+  const home = context(prompt.module);
+  verifySelector(globals, statements, branch, options, fallback);
+  verifyPromptSet(home.globals, home.fns, array);
+
+  return [prompt.value];
 }
 
 function isFalse(node: AnyNode): boolean {
@@ -446,7 +436,6 @@ function readHosts(fn: BlockFunction, globals: Body): string[] {
   const origin = shortcutOrigin(shortcut, url, globals);
   const block = hostBlock(attempt);
 
-  // The shortcut's origin must equal the allowlisted host's origin.
   return origin && block
     ? hostPredicate(block, url, globals).filter((host) => host === origin)
     : [];
@@ -617,7 +606,6 @@ function profileHeaders(options: AnyNode, local: Body, globals: Body): AnyNode |
     }
   }
 
-  // Only omit spreads after proving they cannot define or overwrite headers.
   const properties = options.properties.filter((property) => property.type !== "SpreadElement");
 
   return optionalProperty({ ...options, properties }, "headers");
@@ -707,7 +695,7 @@ interface RequestIdentity {
 }
 
 export function readRequestIdentity(js: JavaScript, selector: SymbolReference): RequestIdentity {
-  const contexts = new WeakMap<Program, { globals: Body; fns: BlockFunction[] }>();
+  const contexts = new WeakMap<Program, ModuleContext>();
 
   function context(root: Program) {
     let result = contexts.get(root);
@@ -726,14 +714,7 @@ export function readRequestIdentity(js: JavaScript, selector: SymbolReference): 
     return result;
   }
 
-  const { globals: promptGlobals, fns: promptFunctions } = context(selector.module);
-
-  const prompts = promptSelector(
-    declaredFunction(selector),
-    promptTriples(promptGlobals),
-    promptGlobals,
-    promptFunctions,
-  );
+  const prompts = promptSelector(js, selector.module, declaredFunction(selector), context);
 
   const candidates = js.selectGroups(
     [

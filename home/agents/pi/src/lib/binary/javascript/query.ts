@@ -167,7 +167,7 @@ function nestedBody(node: AnyNode): boolean {
   return isFunction(node) || node.type === "ClassDeclaration" || node.type === "ClassExpression";
 }
 
-// Metadata fields never hold nodes, so they need no filtering here.
+// Metadata fields never hold nodes, so they need no filtering.
 export function childNodes(node: AnyNode): AnyNode[] {
   const values: Field[] = Object.values(node);
   const result: AnyNode[] = [];
@@ -209,7 +209,7 @@ export function* walk(root: AnyNode): Generator<AnyNode> {
   yield* descendants(root, false);
 }
 
-// Inspect one lexical body without confusing nested functions/classes' reused names.
+// Skips nested functions and classes, which can reuse names.
 export function* scope(root: AnyNode): Generator<AnyNode> {
   yield* descendants(root, true);
 }
@@ -233,7 +233,7 @@ export function functions(root: AnyNode): FunctionNode[] {
 }
 
 function propertyKey(node: Property | SpreadElement): string {
-  // An unknown computed key or spread can replace even an otherwise static property.
+  // A spread or computed key could replace any static property.
   if (node.type !== "Property" || node.computed) {
     return unsupported("object property syntax");
   }
@@ -261,7 +261,7 @@ function propertyValue(node: Property | SpreadElement, key: string): Expression[
     return unsupported("object property value");
   }
 
-  // This special initializer changes the prototype instead of defining an own property.
+  // A non-shorthand __proto__ key sets the prototype instead of defining a property.
   if (key === "__proto__" && !node.shorthand) {
     return unsupported("object prototype initializer");
   }
@@ -304,7 +304,7 @@ function placeholder(actual: Field, expected: Identifier, captures: Captures): b
   const bound = captures.get(key);
 
   if (bound) {
-    // A captured subtree is an exact binding, not another structural pattern.
+    // Compare exactly. The captured node is not a pattern.
     return equivalent(actual, bound);
   }
 
@@ -323,7 +323,7 @@ function declarationKind(left: Composite, right: Composite): boolean {
     return false;
   }
 
-  // Patterns written with let/var also match const. Patterns written with const match only const.
+  // A let or var pattern matches any kind. A const pattern matches only const.
   return ["let", "var"].includes(right.kind) && ["let", "var", "const"].includes(left.kind);
 }
 
@@ -419,7 +419,7 @@ interface LexicalScope {
   parent?: LexicalScope;
   functionScope: boolean;
   dynamic?: boolean;
-  // Repeated declarations are deliberately ambiguous, not last-declaration-wins.
+  // null marks a name declared more than once.
   bindings: Map<string, Identifier | null>;
 }
 
@@ -746,7 +746,7 @@ function importedName(specifier: ImportDeclaration["specifiers"][number]): strin
   }
 }
 
-// Returns the source of a static import or named re-export. Other links load the whole module.
+// Links other than a static import or named re-export load the whole module.
 function linkSource(node: AnyNode): Literal | undefined {
   const linked = node.type === "ImportDeclaration" || node.type === "ExportNamedDeclaration";
 
@@ -1005,7 +1005,7 @@ export class JavaScript {
     const exported = { path: this.modulePath(module), names, check };
     const needles = this.needles([exported.path]);
 
-    // Importer parses are kept so that the caller's query does not parse them again.
+    // Keep importer parses so the caller's query doesn't parse them again.
     for (const file of this.files.values()) {
       if (contains(file, needles) && this.exposes(this.embedded(file), exported)) {
         return false;
@@ -1110,35 +1110,63 @@ export class JavaScript {
     return result;
   }
 
-  resolveFunction(module: Program, identifier: AnyNode): SymbolReference | undefined {
-    if (identifier.type !== "Identifier" || !this.unchanged(module, identifier)) {
+  // Resolves a string literal declared locally or behind one static import.
+  stringConstant(module: Program, node: AnyNode): { module: Program; value: string } | undefined {
+    const defined = this.definedBinding(module, node);
+
+    if (!defined) {
       return undefined;
     }
 
-    const binding = this.binding(module, identifier);
+    const { module: home, binding } = defined;
 
-    if (!binding) {
+    const init = declarations(home).find((part) => part.id === binding)?.init;
+    const value = init ? stringLiteral(init) : undefined;
+
+    return value === undefined ? undefined : { module: home, value };
+  }
+
+  private definedBinding(
+    module: Program,
+    node: AnyNode,
+  ): { module: Program; binding: Identifier } | undefined {
+    if (node.type !== "Identifier" || !this.unchanged(module, node)) {
       return undefined;
     }
 
-    const local = this.localFunction(module, binding);
+    const local = this.binding(module, node);
 
-    if (local) {
-      return local;
+    if (!local) {
+      return undefined;
     }
 
-    const imported = importBinding(module, binding);
-    const file = imported && this.files.get(imported.source);
+    const imported = importBinding(module, local);
 
-    if (!file || !imported) {
+    if (!imported) {
+      return { module, binding: local };
+    }
+
+    const file = this.files.get(imported.source);
+
+    if (!file) {
       return undefined;
     }
 
     const target = this.embedded(file);
     const exported = this.moduleExports(target).get(imported.exported);
-    const definition = exported && this.binding(target, exported);
+    const binding = exported && this.binding(target, exported);
 
-    return definition ? this.localFunction(target, definition) : undefined;
+    if (!binding || !this.unchanged(target, binding) || importBinding(target, binding)) {
+      return undefined;
+    }
+
+    return { module: target, binding };
+  }
+
+  resolveFunction(module: Program, identifier: AnyNode): SymbolReference | undefined {
+    const defined = this.definedBinding(module, identifier);
+
+    return defined && this.localFunction(defined.module, defined.binding);
   }
 
   private source(file: BunModule): string {
@@ -1178,7 +1206,7 @@ export class JavaScript {
     const path = this.modulePath(target.module);
     const exports = this.exportNames(target.module, declaredFunction(target).id);
 
-    // Tokens only pre-filter modules. Parsed imports and exports are still checked.
+    // The token scan only filters modules. Callers still check the parsed imports and exports.
     const modules: Program[] = [];
 
     for (const file of this.files.values()) {
@@ -1194,7 +1222,7 @@ export class JavaScript {
     return this.selectGroups([markers], select);
   }
 
-  // Overlapping queries share one parse. Modules without results are released.
+  // Query groups that match the same module share one parse.
   selectGroups<T>(
     groups: string[][],
     select: (module: Program, matched: readonly boolean[]) => T[],
