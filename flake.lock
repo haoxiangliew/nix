@@ -504,11 +504,11 @@
     "pstack": {
       "flake": false,
       "locked": {
-        "lastModified": 1796695681,
-        "narHash": "sha256-++V3ra4fkk8G9VwzqubRKvpZW/OGhr5mEDu4hLZ7ASc=",
+        "lastModified": 1796752847,
+        "narHash": "sha256-hjwTUItG69JU0SgqrxOkN9PQD3BPN9KpCE8CbsqjMSQ=",
         "owner": "cursor",
         "repo": "plugins",
-        "rev": "ecaecf2a4bcdf75d2e0ebfcd3a20dcdbcb2320a8",
+        "rev": "faa9c56d0f8034ef75948c7f0dc411ff2d950251",
         "type": "github"
       },
       "original": {
