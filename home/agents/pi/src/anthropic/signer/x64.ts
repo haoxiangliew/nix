@@ -21,9 +21,6 @@ import {
 } from "../../lib/binary/x64.ts";
 import { laneOffsets, omissionKinds, requestPath, searchLimit, unsigned } from "./constants.ts";
 
-// Direct calls in the signer block, in order. Searches are indirect calls through one slot.
-const signerCallLayout = ["helper", "update", "helper", "update", "update", "digest"] as const;
-
 // Needle sources of the request path, body marker, placeholder, and model marker searches.
 const searchSources = ["stack", "integer", "stack", "integer"] as const;
 
@@ -139,48 +136,45 @@ function byteStore(
   );
 }
 
-// Checks that the code at address stores the request path byte by byte and ends in the
-// length guard, the JBE that skips the signer.
-function isSignerStart(image: X64Elf, address: number, seed: Seed): boolean {
-  const prefix = decodeX64(
-    image.code(address, seed.address - address),
-    address,
-    (instruction) => instruction.flow === FlowControl.ConditionalBranch,
-  );
+function storesPath(image: X64Elf, address: number, seed: Seed): boolean {
+  const instructions = decodeX64(image.code(address, seed.address - address), address, () => false);
 
-  if (prefix === undefined || prefix.at(-1)?.mnemonic !== Mnemonic.Jbe) {
+  if (instructions?.at(-1)?.next !== seed.address) {
     return false;
   }
 
-  const path = analyzeX64(prefix).stores;
-  const first = path[0]?.memory;
+  const stores = analyzeX64(instructions).stores;
+  const first = stores.find(byteStore);
 
   return (
     first !== undefined &&
-    path.length === requestPath.length &&
-    path.every(
-      (store, index) =>
-        byteStore(store) &&
-        store.memory.base === first.base &&
-        store.memory.displacement === first.displacement + index &&
-        store.value.value === BigInt(requestPath[index]!),
-    )
+    requestPath.every((byte, index) => {
+      const store = stores.find(
+        (item): item is Store & { value: { kind: "integer"; value: bigint } } =>
+          byteStore(item) &&
+          item.memory.base === first.memory.base &&
+          item.memory.displacement === first.memory.displacement + index,
+      );
+
+      return store?.value.value === BigInt(byte);
+    })
   );
 }
 
 function signerStarts(image: X64Elf, seed: Seed): number[] {
-  const lower = Math.max(image.text.address, seed.address - limits.signerLookback);
+  const text = image.textContaining(seed.address);
+  const lower = Math.max(text.address, seed.address - limits.signerLookback);
   const bytes = image.code(lower, seed.address - lower);
   const starts: number[] = [];
 
-  // The path starts with MOV byte ptr [rbp + disp32], '/'. This only filters candidates.
-  // isSignerStart checks every byte.
-  for (let index = 0; index + 6 < bytes.length; index += 1) {
+  // The path stores start with MOV AL, '/' and MOV byte ptr [rbp + disp32], AL.
+  for (let index = 0; index + 4 < bytes.length; index += 1) {
     if (
-      bytes[index] === 0xc6 &&
-      bytes[index + 1] === 0x85 &&
-      bytes[index + 6] === requestPath[0] &&
-      isSignerStart(image, lower + index, seed)
+      bytes[index] === 0xb0 &&
+      bytes[index + 1] === requestPath[0] &&
+      bytes[index + 2] === 0x88 &&
+      bytes[index + 3] === 0x85 &&
+      storesPath(image, lower + index, seed)
     ) {
       starts.push(lower + index);
     }
@@ -190,14 +184,17 @@ function signerStarts(image: X64Elf, seed: Seed): number[] {
 }
 
 function findSeed(image: X64Elf): { seed: Seed; start: number } {
-  const text = image.code(image.text.address, image.text.fileSize);
   const candidates: { seed: Seed; start: number }[] = [];
 
-  for (const index of seedCandidates(text)) {
-    const seed = seedAt(image, image.text.address + index);
+  for (const text of image.texts) {
+    const bytes = image.code(text.address, text.fileSize);
 
-    if (seed !== undefined) {
-      candidates.push(...signerStarts(image, seed).map((start) => ({ seed, start })));
+    for (const index of seedCandidates(bytes)) {
+      const seed = seedAt(image, text.address + index);
+
+      if (seed !== undefined) {
+        candidates.push(...signerStarts(image, seed).map((start) => ({ seed, start })));
+      }
     }
   }
 
@@ -206,35 +203,22 @@ function findSeed(image: X64Elf): { seed: Seed; start: number } {
   return candidates[0]!;
 }
 
-// The signer starts after the length guard and ends at the guard's target.
+// The block holds only reachable code, so it leaves out the code before the signer and the
+// functions after it.
 function signerBlock(image: X64Elf, seed: Seed, address: number): Instruction[] {
-  const head = requireCode(
-    decodeX64(
-      image.code(address, limits.signerBytes),
-      address,
-      (instruction) => instruction.flow === FlowControl.ConditionalBranch,
-    ),
-  );
-
-  const guard = head.at(-1)!;
-  const exit = guard.operands[0];
+  const code = reachableCode(image, address, address + limits.signerBytes);
   requireSupported(
-    exit?.kind === "branch" &&
-      guard.next < seed.address &&
-      seed.address < exit.address &&
-      exit.address - address <= limits.signerBytes,
-    "x64 length guard",
+    code.some((instruction) => instruction.address === seed.address),
+    "x64 signer block",
   );
-  const body = reachableCode(image, guard.next, exit.address);
-  requireSupported(body.some((instruction) => instruction.address === seed.address));
-  const code = [...head, ...body];
-  requireBranchTargets(image, code, exit.address);
+  requireBranchTargets(image, code);
 
   return code;
 }
 
 function helperBlock(image: X64Elf, address: number): Instruction[] {
-  const end = image.text.address + image.text.fileSize;
+  const text = image.textContaining(address);
+  const end = text.address + text.fileSize;
 
   const instructions = requireCode(
     decodeSignificant(
@@ -271,53 +255,117 @@ function searchBytes(image: X64Elf, call: Call): Buffer {
   );
 }
 
-function sameStack(values: readonly (Value | undefined)[]): boolean {
-  const first = values[0];
+function searchRun(indirect: readonly Call[]): Call[] {
+  const runs: Call[][] = [];
 
-  return (
-    first?.kind === "stack" &&
-    values.every(
-      (value) =>
-        value?.kind === "stack" && value.base === first.base && value.offset === first.offset,
-    )
-  );
+  for (let index = 0; index + searchSources.length <= indirect.length; index += 1) {
+    const run = indirect.slice(index, index + searchSources.length);
+    const slot = run[0]!.target;
+
+    if (
+      slot?.kind === "slot" &&
+      run.every(
+        (call, offset) =>
+          call.target?.kind === "slot" &&
+          call.target.address === slot.address &&
+          call.arguments[2]?.kind === searchSources[offset],
+      )
+    ) {
+      runs.push(run);
+    }
+  }
+
+  requireSupported(runs.length === 1, "x64 signer searches");
+
+  return runs[0]!;
 }
 
-type Callee = (typeof signerCallLayout)[number];
+interface ChecksumWrite {
+  checksumOffset: number;
+  checksumDigits: number;
+}
 
-function helperTarget(direct: readonly Call[]): number {
-  const targets = new Map<Callee, number>();
+function leaMemory(instruction: Instruction | undefined): Memory | undefined {
+  const memory = instruction?.operands[1];
 
-  signerCallLayout.forEach((callee, index) => {
-    const call = direct[index]!;
-    requireSupported(call.instruction.flow === FlowControl.Call);
-    const target = integer(call.target);
-    requireSupported((targets.get(callee) ?? target) === target);
-    targets.set(callee, target);
+  return instruction?.mnemonic === Mnemonic.Lea &&
+    memory?.kind === "memory" &&
+    !isStack(memory) &&
+    memory.index === Register.None
+    ? memory
+    : undefined;
+}
+
+// LEA reg, [base + offset] and the next ADD base, end give where the digits go in the placeholder.
+function checksumWrite(
+  instructions: readonly Instruction[],
+  lea: Instruction | undefined,
+): ChecksumWrite | undefined {
+  const memory = leaMemory(lea);
+
+  if (lea === undefined || memory === undefined) {
+    return undefined;
+  }
+
+  const end = instructions.find(
+    (item) =>
+      item.address > lea.address &&
+      item.mnemonic === Mnemonic.Add &&
+      item.operands[0]?.kind === "register" &&
+      item.operands[0].register === memory.base &&
+      item.operands[1]?.kind === "immediate",
+  )?.operands[1];
+
+  return end?.kind === "immediate"
+    ? {
+        checksumOffset: memory.displacement,
+        checksumDigits: Number(end.value) - memory.displacement,
+      }
+    : undefined;
+}
+
+interface Checksum {
+  digest: Call;
+  write: ChecksumWrite;
+}
+
+function checksumDigest(instructions: readonly Instruction[], direct: readonly Call[]): Checksum {
+  const digests = instructions.flatMap((instruction) => {
+    const write = checksumWrite(instructions, instruction);
+
+    if (write === undefined || write.checksumOffset <= 0) {
+      return [];
+    }
+
+    const digest = direct.filter((call) => call.instruction.address < instruction.address).at(-1);
+
+    return write.checksumDigits === checksumDigits && digest !== undefined
+      ? [{ digest, write }]
+      : [];
   });
 
-  requireSupported(new Set(targets.values()).size === targets.size);
+  requireSupported(digests.length === 1, "x64 checksum");
 
-  return targets.get("helper")!;
+  return digests[0]!;
 }
 
-// Helper calls share one state argument; hash calls share the state seeded with the lanes.
-function requireCallState(direct: readonly Call[], seed: Seed, stores: readonly Store[]): void {
-  const helper = direct.filter((_, index) => signerCallLayout[index] === "helper");
-  const hash = direct.filter((_, index) => signerCallLayout[index] !== "helper");
-
-  requireSupported(
-    sameStack(helper.map((call) => call.arguments[0])) &&
-      sameStack(hash.map((call) => call.arguments[0])),
+function sameStack(value: Value | undefined, state: Value): boolean {
+  return (
+    value?.kind === "stack" &&
+    state.kind === "stack" &&
+    value.base === state.base &&
+    value.offset === state.offset
   );
+}
 
-  const first = hash[0]!.arguments[0];
-
+// The seed lanes start 8 bytes into the hash state.
+function seedState(seed: Seed, stores: readonly Store[]): Value {
   const resolved = seed.stores.map((store) =>
     stores.find((candidate) => candidate.instruction.address === store.instruction.address),
   );
 
   const lane = resolved[0]?.memory;
+
   requireSupported(
     lane !== undefined &&
       isStack(lane) &&
@@ -326,10 +374,32 @@ function requireCallState(direct: readonly Call[], seed: Seed, stores: readonly 
           store !== undefined &&
           laneValue(store, lane, index) === unsigned(seed.value + laneOffsets[index]!),
       ),
+    "x64 hash state",
   );
 
+  return { kind: "stack", base: lane.base, offset: lane.displacement - 8 };
+}
+
+function requireCallState(direct: readonly Call[], state: Value, digest: Call, helper: number) {
+  const hashing = direct.filter((call) => sameStack(call.arguments[0], state));
+  const updates = hashing.filter((call) => call.instruction.address < digest.instruction.address);
+  const update = updates[0]?.target;
+
+  const helpers = direct.filter(
+    (call) => call.target?.kind === "integer" && Number(call.target.value) === helper,
+  );
+
+  const helperState = helpers[0]?.arguments[0];
+  const targets = new Set([helper, integer(update), integer(digest.target)]);
+
   requireSupported(
-    first?.kind === "stack" && first.base === lane.base && first.offset + 8 === lane.displacement,
+    hashing.includes(digest) &&
+      updates.every((call) => integer(call.target) === integer(update)) &&
+      helperState !== undefined &&
+      !sameStack(helperState, state) &&
+      helpers.every((call) => sameStack(call.arguments[0], helperState)) &&
+      targets.size === 3,
+    "x64 signer state",
   );
 }
 
@@ -337,33 +407,34 @@ function signerCalls(image: X64Elf, instructions: readonly Instruction[], seed: 
   const { calls, stores } = analyzeX64(instructions);
   const indirect = calls.filter((call) => call.instruction.flow === FlowControl.IndirectCall);
   const direct = calls.filter((call) => call.instruction.flow === FlowControl.Call);
-
-  requireSupported(
-    indirect.length === searchSources.length + 1 && direct.length === signerCallLayout.length,
-  );
-
-  const searches = indirect.slice(0, searchSources.length);
+  const searches = searchRun(indirect);
   const slot = searches[0]!.target;
+  requireSupported(slot?.kind === "slot" && image.contains(slot.address, 8));
 
-  requireSupported(
-    slot?.kind === "slot" &&
-      image.contains(slot.address, 8) &&
-      searches.every(
-        (call, index) =>
-          call.target?.kind === "slot" &&
-          call.target.address === slot.address &&
-          call.arguments[2]?.kind === searchSources[index],
-      ),
+  // quoteSearchSlot checks this call.
+  const quote = indirect.find(
+    (call) =>
+      call.instruction.address > searches.at(-1)!.instruction.address &&
+      !(call.target?.kind === "slot" && call.target.address === slot.address),
   );
 
-  requireCallState(direct, seed, stores);
+  const helper = direct.filter(
+    (call) =>
+      call.instruction.address > searches[2]!.instruction.address &&
+      call.instruction.address < searches[3]!.instruction.address,
+  );
+
+  requireSupported(quote !== undefined && helper.length === 1, "x64 signer calls");
+  const helperTarget = integer(helper[0]!.target);
+  const checksum = checksumDigest(instructions, direct);
+  requireCallState(direct, seedState(seed, stores), checksum.digest, helperTarget);
 
   return {
     searches,
-    digest: direct.at(-1)!,
+    checksum: checksum.write,
     slot: slot.address,
-    helper: helperTarget(direct),
-    quoteSlot: quoteSearchSlot(image, indirect.at(-1)!, slot.address),
+    helper: helperTarget,
+    quoteSlot: quoteSearchSlot(image, quote, slot.address),
   };
 }
 
@@ -392,52 +463,28 @@ function windowLimit(
       instruction.address < searches[2]!.instruction.address,
   );
 
-  const candidates = between.filter(
-    (instruction) =>
-      instruction.mnemonic === Mnemonic.Lea &&
-      instruction.operands[1]?.kind === "memory" &&
-      !isStack(instruction.operands[1]) &&
-      instruction.operands[1].index === Register.None &&
-      instruction.operands[1].displacement >= placeholder.length,
-  );
+  const candidates = between.flatMap((instruction) => {
+    const memory = leaMemory(instruction);
 
-  requireSupported(candidates.length === 1);
-  const instruction = candidates[0]!;
-  const operand = instruction.operands[1];
-  requireSupported(operand?.kind === "memory" && operand.displacement <= limits.window);
+    return memory !== undefined && memory.displacement >= placeholder.length
+      ? [memory.displacement]
+      : [];
+  });
 
-  return operand.displacement;
+  requireSupported(candidates.length === 1 && candidates[0]! <= limits.window);
+
+  return candidates[0]!;
 }
 
-function checksumLayout(instructions: readonly Instruction[], digest: Call, placeholder: Buffer) {
-  const after = instructions.filter(
-    (instruction) => instruction.address > digest.instruction.address,
-  );
-
-  const offset = after.find((instruction) => instruction.mnemonic === Mnemonic.Lea);
-  const memory = offset?.operands[1];
-  requireSupported(memory?.kind === "memory" && !isStack(memory) && memory.index === Register.None);
-
-  const end = after.find(
-    (instruction) =>
-      instruction.mnemonic === Mnemonic.Add &&
-      instruction.operands[0]?.kind === "register" &&
-      instruction.operands[0].register === memory.base &&
-      instruction.operands[1]?.kind === "immediate",
-  );
-
-  requireSupported(end?.operands[1]?.kind === "immediate");
-  const checksumOffset = memory.displacement;
-  const digits = Number(end.operands[1].value) - checksumOffset;
+function checksumLayout(write: ChecksumWrite, placeholder: Buffer): ChecksumWrite {
+  const { checksumOffset, checksumDigits: digits } = write;
 
   requireSupported(
-    checksumOffset > 0 &&
-      digits === checksumDigits &&
-      placeholder.length === checksumOffset + digits &&
+    placeholder.length === checksumOffset + digits &&
       placeholder.subarray(checksumOffset).equals(Buffer.from("0".repeat(digits))),
   );
 
-  return { checksumOffset, checksumDigits: digits };
+  return write;
 }
 
 function omissionMarkers(
@@ -484,6 +531,6 @@ export function extractElfCliSigner(bytes: Buffer): CliSignerConfig {
     omissions: omissionMarkers(image, targets.helper, targets.slot, targets.quoteSlot),
     placeholder: placeholder!,
     window: windowLimit(block, targets.searches, placeholder!),
-    ...checksumLayout(block, targets.digest, placeholder!),
+    ...checksumLayout(targets.checksum, placeholder!),
   };
 }

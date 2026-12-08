@@ -115,6 +115,7 @@ async function readSubscription(launcher: string) {
 }
 
 const ProbeBody = Type.Object({
+  system: Type.Array(Type.Object({ type: Type.Literal("text"), text: Text }), { minItems: 1 }),
   messages: Type.Array(
     Type.Object({
       role: Text,
@@ -126,7 +127,33 @@ const ProbeBody = Type.Object({
   ),
 });
 
-function requestFingerprint(text: string, identity: SourceIdentity): string {
+export type Fingerprint = Pick<
+  SourceIdentity,
+  "salt" | "indices" | "padding" | "algorithm" | "digestLength"
+>;
+
+export type ScannedIdentity = Fingerprint &
+  Pick<SourceIdentity, "prefix" | "profilePath" | "origin" | "piPrompt">;
+
+export function probeAttribution(serialized: string, prompt: string): string {
+  const body: unknown = JSON.parse(serialized);
+
+  if (!Value.Check(ProbeBody, body)) {
+    throw new Error("Claude CLI fingerprint probe format changed. Request blocked.");
+  }
+
+  if (!JSON.stringify(body.messages).includes(prompt)) {
+    throw new Error("Claude CLI did not send the supplied fingerprint probe. Request blocked.");
+  }
+
+  return body.system[0]!.text;
+}
+
+/** The cc_version suffix for a conversation whose first prompt is `text`. */
+export function requestFingerprint(
+  text: string,
+  identity: Fingerprint & Pick<SourceIdentity, "version">,
+): string {
   const sample = identity.indices.map((index) => text[index] || identity.padding).join("");
 
   return createHash(identity.algorithm)
@@ -157,6 +184,7 @@ function scanHash(): string {
     "./fingerprint.ts",
     "./attribution.ts",
     "./request-identity.ts",
+    "./compiled.ts",
     "../files.ts",
     "../signer/index.ts",
     "../signer/constants.ts",
@@ -241,20 +269,12 @@ function verifyProfile(identity: SourceIdentity, profile: CliProfile): void {
 }
 
 function verifyFingerprint(identity: SourceIdentity, profile: CliProfile): void {
-  const body: unknown = JSON.parse(profile.rawBody);
-
-  if (!Value.Check(ProbeBody, body)) {
-    throw new Error("Claude CLI fingerprint probe format changed. Request blocked.");
-  }
-
-  if (!JSON.stringify(body.messages).includes(profile.probePrompt)) {
-    throw new Error("Claude CLI did not send the supplied fingerprint probe. Request blocked.");
-  }
+  const attribution = probeAttribution(profile.rawBody, profile.probePrompt);
 
   // The CLI hashes the prompt before adding system reminders, so hash the probe prompt itself.
   const expected = cliVersion(profile.probePrompt, identity);
 
-  if (attributionFields(profile.attributionText, identity.prefix).get("cc_version") !== expected) {
+  if (attributionFields(attribution, identity.prefix).get("cc_version") !== expected) {
     throw new Error("Claude CLI fingerprint doesn't match its captured request. Request blocked.");
   }
 }
@@ -309,24 +329,28 @@ export async function readClaudeIdentity(
 ): Promise<ClaudeIdentity> {
   const sourceKey = `${launcher}:${version}`;
 
-  const [source, { accountKey, ...subscription }] = await awaitAbort(
-    Promise.all([
-      cached(
-        sources,
-        sourceKey,
-        async () =>
-          readSavedSource(launcher, version) ??
-          // Imported here so acorn loads only when no saved scan matches.
-          (await import("./scan.ts")).sourceIdentity(launcher, version),
-      ),
-      cached(subscriptions, sourceKey, () => readSubscription(launcher)),
-    ]),
+  const { accountKey, ...subscription } = await awaitAbort(
+    cached(subscriptions, sourceKey, () => readSubscription(launcher)),
+    signal,
+  );
+
+  validateSubscription?.(subscription.subscriptionType);
+
+  // Scanning a compiled CLI runs it with the stored OAuth login, so check the subscription first.
+  const source = await awaitAbort(
+    cached(
+      sources,
+      sourceKey,
+      async () =>
+        readSavedSource(launcher, version) ??
+        // Imported here so acorn loads only when no saved scan matches.
+        (await import("./scan.ts")).sourceIdentity(launcher, version, model),
+    ),
     signal,
   );
 
   assertCliUnchanged(source);
 
-  validateSubscription?.(subscription.subscriptionType);
   // A change to the flags behind the probe environment captures the profiles again.
   const flags = readProbeFlags();
   const profileKey = `${source.executableStamp}:${subscription.organizationId}:${accountKey}:${model}:${flags.key}`;

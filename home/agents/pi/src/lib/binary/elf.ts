@@ -49,7 +49,7 @@ interface SectionTable {
 }
 
 export class X64Elf {
-  readonly text: ElfSegment;
+  readonly texts: readonly ElfSegment[];
   private readonly segments: ElfSegment[] = [];
 
   constructor(readonly bytes: Buffer) {
@@ -73,9 +73,10 @@ export class X64Elf {
     }
 
     requireDisjoint(this.segments);
-    const executable = this.segments.filter((segment) => (segment.flags & 1) !== 0);
-    requireSupported(executable.length === 1 && executable[0]!.fileSize > 0);
-    this.text = executable[0]!;
+    this.texts = this.segments.filter(
+      (segment) => (segment.flags & 1) !== 0 && segment.fileSize > 0,
+    );
+    requireSupported(this.texts.length > 0);
   }
 
   private sectionTable(): SectionTable {
@@ -125,7 +126,14 @@ export class X64Elf {
   }
 
   executable(address: number): boolean {
-    return segmentContains(this.text, address, 1);
+    return this.texts.some((text) => segmentContains(text, address, 1));
+  }
+
+  textContaining(address: number): ElfSegment {
+    const matches = this.texts.filter((text) => segmentContains(text, address, 1));
+    requireSupported(matches.length === 1);
+
+    return matches[0]!;
   }
 
   slice(address: number, size: number): Buffer {
@@ -133,8 +141,11 @@ export class X64Elf {
   }
 
   code(address: number, size: number): Buffer {
-    requireSupported(address >= this.text.address);
-    requireSupported(size >= 0 && size <= this.text.fileSize - (address - this.text.address));
+    requireSupported(
+      this.texts.some(
+        (text) => address >= text.address && size <= text.fileSize - (address - text.address),
+      ),
+    );
 
     return this.slice(address, size);
   }

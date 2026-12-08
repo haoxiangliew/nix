@@ -9,11 +9,33 @@ export interface BunModule {
   source: Buffer;
 }
 
+export interface StandaloneGraph {
+  modules: BunModule[];
+  /** The BUNAOT image, when the graph sets HAS_COMPILED_PROGRAM. */
+  program?: Buffer;
+}
+
 // A record of Bun's serialized standalone graph has six StringPointers, each a u32 offset and
 // length, then encoding, loader, format, and side bytes. Unknown layouts fail closed.
-// https://github.com/oven-sh/bun/blob/main/src/standalone_graph/StandaloneModuleGraph.rs
+// https://raw.githubusercontent.com/oven-sh/bun/ff812d42052bc5fece7521cff1965320f5f638a5/src/standalone_graph/StandaloneModuleGraph.rs
+//
+// Optional records follow the module table in Offsets.flags bit order. Bit 14,
+// HAS_COMPILED_PROGRAM, adds a record that points at a BUNAOT image, and the module records may
+// then have no JavaScript. Higher bits block.
+// https://raw.githubusercontent.com/oven-sh/bun/ff812d42052bc5fece7521cff1965320f5f638a5/src/standalone_graph/compiled_program.rs
 const recordBytes = 52;
 const offsetsBytes = 32;
+const knownFlagBits = 0x7fff;
+const sourceHashesFlag = 1 << 5;
+const builtinBytecodeFlag = 1 << 6;
+const bytecodeStringTableFlag = 1 << 7;
+const startupModuleCountFlag = 1 << 8;
+const moduleInfoStringTableFlag = 1 << 9;
+
+// pi doesn't read the prelinked graph, runtime options, or linked bytecode records, so they block.
+const unreadRecordFlags = (1 << 11) | (1 << 12) | (1 << 13);
+
+const compiledProgramFlag = 1 << 14;
 const trailer = Buffer.from("\n---- Bun! ----\n");
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
@@ -55,7 +77,12 @@ interface ModuleRecord {
   source?: Buffer;
 }
 
-function moduleRecord(graph: Buffer, table: Buffer, offset: number): ModuleRecord {
+function moduleRecord(
+  graph: Buffer,
+  table: Buffer,
+  offset: number,
+  compiled: boolean,
+): ModuleRecord {
   const record = table.byteOffset - graph.byteOffset + offset;
 
   for (let field = 0; field < 48; field += 8) {
@@ -76,19 +103,30 @@ function moduleRecord(graph: Buffer, table: Buffer, offset: number): ModuleRecor
   }
 
   requireGraph(loader === 1 && encoding === 1 && (format === 1 || format === 2));
-  const source = pointer(graph, record + 8);
-  requireGraph(source.length > 0);
 
-  return { path, source };
+  return { path, source: javascriptSource(graph, record, compiled) };
 }
 
-function modules(graph: Buffer, table: Buffer): BunModule[] {
+function javascriptSource(graph: Buffer, record: number, compiled: boolean): Buffer | undefined {
+  const source = pointer(graph, record + 8);
+
+  if (source.length === 0) {
+    requireGraph(compiled);
+
+    return undefined;
+  }
+
+  return source;
+}
+
+function modules(graph: Buffer, table: Buffer, flags: number): BunModule[] {
   requireGraph(table.length > 0 && table.length % recordBytes === 0);
   const names = new Set<string>();
   const result: BunModule[] = [];
+  const compiled = (flags & compiledProgramFlag) !== 0;
 
   for (let offset = 0; offset < table.length; offset += recordBytes) {
-    const record = moduleRecord(graph, table, offset);
+    const record = moduleRecord(graph, table, offset, compiled);
     requireGraph(!names.has(record.path));
     names.add(record.path);
 
@@ -97,25 +135,74 @@ function modules(graph: Buffer, table: Buffer): BunModule[] {
     }
   }
 
-  requireGraph(result.length > 0);
+  if (result.length === 0) {
+    requireGraph(compiled);
+  }
 
   return result;
 }
 
-function parseGraph(bytes: Buffer): BunModule[] {
+function u32(graph: Buffer, offset: number): number {
+  requireGraph(offset + 4 <= graph.length);
+
+  return graph.readUInt32LE(offset);
+}
+
+// Returns the offset of the compiled program record.
+function recordsEnd(graph: Buffer, table: Buffer, flags: number): number {
+  requireGraph((flags & unreadRecordFlags) === 0);
+  let cursor = table.byteOffset - graph.byteOffset + table.length;
+
+  if ((flags & sourceHashesFlag) !== 0) {
+    cursor += (table.length / recordBytes) * 4;
+  }
+
+  if ((flags & builtinBytecodeFlag) !== 0) {
+    cursor += 4 + u32(graph, cursor) * 12;
+  }
+
+  if ((flags & bytecodeStringTableFlag) !== 0) {
+    cursor += 8;
+  }
+
+  if ((flags & startupModuleCountFlag) !== 0) {
+    cursor += 4;
+  }
+
+  if ((flags & moduleInfoStringTableFlag) !== 0) {
+    cursor += 8;
+  }
+
+  return cursor;
+}
+
+// The 16-byte record starts with the image's StringPointer.
+function compiledProgram(graph: Buffer, table: Buffer, flags: number): Buffer {
+  const record = recordsEnd(graph, table, flags);
+  requireGraph(record + 16 <= graph.length);
+  const image = pointer(graph, record);
+  requireGraph(image.length > 0);
+
+  return image;
+}
+
+function parseGraph(bytes: Buffer): StandaloneGraph {
   requireGraph(bytes.length >= offsetsBytes + trailer.length);
   const offsets = bytes.length - offsetsBytes - trailer.length;
   requireGraph(bytes.subarray(offsets + offsetsBytes).equals(trailer));
-  requireGraph(
-    readAddress(bytes, offsets) === offsets && (bytes.readUInt32LE(offsets + 28) & ~0x3fff) === 0,
-  );
+  const flags = bytes.readUInt32LE(offsets + 28);
+  requireGraph(readAddress(bytes, offsets) === offsets && (flags & ~knownFlagBits) === 0);
   const contents = bytes.subarray(0, offsets);
   const table = region(contents, bytes.readUInt32LE(offsets + 8), bytes.readUInt32LE(offsets + 12));
   requireGraph(bytes.readUInt32LE(offsets + 16) < table.length / recordBytes);
   const argv = region(contents, bytes.readUInt32LE(offsets + 20), bytes.readUInt32LE(offsets + 24));
   requireGraph(region(contents, argv.byteOffset - contents.byteOffset + argv.length, 1)[0] === 0);
 
-  return modules(contents, table);
+  const files = modules(contents, table, flags);
+
+  return (flags & compiledProgramFlag) === 0
+    ? { modules: files }
+    : { modules: files, program: compiledProgram(contents, table, flags) };
 }
 
 function section(bytes: Buffer): Buffer {
@@ -131,7 +218,7 @@ function section(bytes: Buffer): Buffer {
   }
 }
 
-export function readBunModules(bytes: Buffer): BunModule[] {
+export function readStandaloneGraph(bytes: Buffer): StandaloneGraph {
   const blob = section(bytes);
   requireGraph(blob.length >= 8);
   const length = readAddress(blob, 0);

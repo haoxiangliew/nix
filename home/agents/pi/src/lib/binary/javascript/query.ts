@@ -23,7 +23,8 @@ import {
   type VariableDeclarator,
 } from "acorn";
 
-import { readBunModules, type BunModule } from "../bun-modules.ts";
+import type { BunModule } from "../bun-modules.ts";
+
 import { parse } from "./parser.ts";
 
 export interface Match {
@@ -904,8 +905,9 @@ export class JavaScript {
   private readonly bindings = new WeakMap<Program, Bindings>();
   private readonly exports = new WeakMap<Program, ModuleExports>();
 
-  constructor(bytes: Buffer) {
-    this.files = new Map(readBunModules(bytes).map((file) => [file.path, file]));
+  // readStandaloneGraph has validated the modules.
+  constructor(modules: readonly BunModule[]) {
+    this.files = new Map(modules.map((file) => [file.path, file]));
   }
 
   private environment(module: Program): Bindings {

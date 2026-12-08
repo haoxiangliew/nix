@@ -176,23 +176,25 @@ interface Block {
 }
 
 function findSeed(image: Arm64MachO): Block {
-  const { bytes, text } = image;
+  const { bytes } = image;
   let found = -1;
 
-  for (
-    let offset = text.offset;
-    offset <= text.offset + text.size - seedPattern.length * 4;
-    offset += 4
-  ) {
-    if (masked(bytes.readUInt32LE(offset), seedPattern[0]![1]) !== seedPattern[0]![0]) {
-      continue;
-    }
+  for (const text of image.texts) {
+    for (
+      let offset = text.offset;
+      offset <= text.offset + text.size - seedPattern.length * 4;
+      offset += 4
+    ) {
+      if (masked(bytes.readUInt32LE(offset), seedPattern[0]![1]) !== seedPattern[0]![0]) {
+        continue;
+      }
 
-    const words = image.words(text.address + (offset - text.offset), seedPattern.length);
+      const words = image.words(text.address + (offset - text.offset), seedPattern.length);
 
-    if (matches(words, 0, seedPattern)) {
-      requireSupported(found === -1, "ARM64 signer discovery");
-      found = text.address + (offset - text.offset);
+      if (matches(words, 0, seedPattern)) {
+        requireSupported(found === -1, "ARM64 signer discovery");
+        found = text.address + (offset - text.offset);
+      }
     }
   }
 
@@ -211,11 +213,12 @@ function seedValue(seed: Block): bigint {
 }
 
 function signerBlock(image: Arm64MachO, seed: Block): Block {
-  const lower = Math.max(image.text.address, seed.address - signerLookback * 4);
+  const text = image.textContaining(seed.address);
+  const lower = Math.max(text.address, seed.address - signerLookback * 4);
   const before = image.words(lower, (seed.address - lower) / 4);
   const address = lower + uniquePattern(before, signerStart) * 4;
   const afterSeed = seed.address + seed.words.length * 4;
-  const textEnd = image.text.address + image.text.size;
+  const textEnd = text.address + text.size;
   const tail = image.words(afterSeed, Math.min(signerLookahead, (textEnd - afterSeed) / 4));
   const end = afterSeed + (uniquePattern(tail, signerEnd) + signerEnd.length) * 4;
 

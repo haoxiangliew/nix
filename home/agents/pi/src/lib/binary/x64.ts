@@ -451,11 +451,7 @@ export function analyzeX64(instructions: readonly Instruction[]): Analysis {
 }
 
 // Rejects a branch into the middle of a decoded instruction.
-export function requireBranchTargets(
-  image: X64Elf,
-  code: readonly Instruction[],
-  exit?: number,
-): void {
+export function requireBranchTargets(image: X64Elf, code: readonly Instruction[]): void {
   const addresses = new Set(code.map((instruction) => instruction.address));
   const start = code[0]!.address;
   const end = code.at(-1)!.next;
@@ -465,15 +461,17 @@ export function requireBranchTargets(
       if (operand.kind === "branch") {
         const { address } = operand;
         requireSupported(image.executable(address));
-        requireSupported(
-          addresses.has(address) || address === exit || address < start || address >= end,
-        );
+        requireSupported(addresses.has(address) || address < start || address >= end);
       }
     }
   }
 }
 
 function successors(instruction: Instruction): number[] {
+  if ([FlowControl.Return, FlowControl.Interrupt].includes(instruction.flow)) {
+    return [];
+  }
+
   if ([FlowControl.ConditionalBranch, FlowControl.UnconditionalBranch].includes(instruction.flow)) {
     const target = instruction.operands[0];
     requireSupported(target?.kind === "branch");
@@ -490,8 +488,12 @@ function successors(instruction: Instruction): number[] {
   return [instruction.next];
 }
 
-export function reachableCode(image: X64Elf, entry: number, exit: number): Instruction[] {
-  requireSupported(exit < image.text.address + image.text.fileSize);
+// Returns the code reachable from entry, in address order. A path ends at a return, a trap, or a
+// branch out of [entry, end).
+export function reachableCode(image: X64Elf, entry: number, end: number): Instruction[] {
+  const text = image.textContaining(entry);
+  const textEnd = text.address + text.fileSize;
+  const limit = Math.min(end, textEnd);
   const pending = new Set([entry]);
   const decoded = new Map<number, Instruction>();
 
@@ -499,22 +501,21 @@ export function reachableCode(image: X64Elf, entry: number, exit: number): Instr
     const current = Math.min(...pending);
     pending.delete(current);
 
-    if (current < entry || current >= exit || decoded.has(current)) {
+    if (current < entry || current >= limit || decoded.has(current)) {
       continue;
     }
 
     const [instruction] = requireCode(
-      decodeX64(image.code(current, Math.min(15, exit - current)), current, () => true),
+      decodeX64(image.code(current, Math.min(15, textEnd - current)), current, () => true),
     );
 
     requireSupported(instruction !== undefined);
-    requireSupported(decoded.size < 1024);
+    requireSupported(decoded.size < 2048);
     decoded.set(current, instruction);
     successors(instruction).forEach((address) => pending.add(address));
   }
 
   const body = [...decoded.values()].toSorted((left, right) => left.address - right.address);
-  requireSupported(body.at(-1)?.next === exit);
   requireSupported(
     body.every((instruction, index) => index === 0 || body[index - 1]!.next <= instruction.address),
   );

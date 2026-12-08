@@ -1,12 +1,14 @@
 import { readFile, realpath } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
 
-import type { LauncherStamp, SourceIdentity } from "./identity.ts";
+import type { LauncherStamp, ScannedIdentity, SourceIdentity } from "./identity.ts";
 
+import { readStandaloneGraph, type BunModule } from "../../lib/binary/bun-modules.ts";
 import { JavaScript } from "../../lib/binary/javascript/index.ts";
 import { fileStamp } from "../files.ts";
 import { extractCliSigner } from "../signer/index.ts";
 import { readAttribution, readFingerprintFlow } from "./attribution.ts";
+import { readCompiledIdentity } from "./compiled.ts";
 import { readFingerprint } from "./fingerprint.ts";
 import { readRequestIdentity } from "./request-identity.ts";
 
@@ -65,27 +67,43 @@ async function readExecutable(launcher: string) {
   }
 }
 
-export async function sourceIdentity(launcher: string, version: string): Promise<SourceIdentity> {
+function embeddedIdentity(modules: readonly BunModule[], version: string): ScannedIdentity {
+  const source = new JavaScript(modules);
+  const attribution = readAttribution(source, version);
+  const flow = readFingerprintFlow(source, attribution.builder);
+  const { prompt, ...request } = readRequestIdentity(source, flow.selector);
+
+  return {
+    prefix: attribution.prefix,
+    ...readFingerprint(version, flow.caller),
+    ...request,
+    piPrompt: prompt,
+  };
+}
+
+export async function sourceIdentity(
+  launcher: string,
+  version: string,
+  model: string,
+): Promise<SourceIdentity> {
   const { launchers, executable, executableStamp, bytes } = await readExecutable(launcher);
   const signer = await extractCliSigner(bytes);
   const runtimePath = process.execPath;
   const runtimeStamp = fileStamp(runtimePath);
 
-  const source = new JavaScript(bytes);
-  const { builder, prefix } = readAttribution(source, version);
-  const flow = readFingerprintFlow(source, builder);
-  const fingerprintValues = readFingerprint(version, flow.caller);
-  const { prompt, ...requestValues } = readRequestIdentity(source, flow.selector);
+  const { modules, program } = readStandaloneGraph(bytes);
+
+  const identity =
+    program === undefined
+      ? embeddedIdentity(modules, version)
+      : await readCompiledIdentity(launcher, version, model, program);
 
   return {
     launchers,
     executable,
     executableStamp,
     version,
-    prefix,
-    ...fingerprintValues,
-    ...requestValues,
-    piPrompt: prompt,
+    ...identity,
     runtimePath,
     runtimeStamp,
     signer,
