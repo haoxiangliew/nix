@@ -44,7 +44,7 @@ const Config = Type.Object(
     costMultiplier: Type.Number({ minimum: 1, default: 2 }),
     // openai models in this list get ultrafast. Other openai models get fast.
     ultrafastModels: Type.Array(Type.String(), {
-      default: ["gpt-6.2-astra", "gpt-6.2-sol"],
+      default: ["gpt-6.3-astra", "gpt-6.2-sol"],
     }),
     ultrafastCostMultiplier: Type.Number({ minimum: 1, default: 6 }),
   },

@@ -10,15 +10,15 @@
     "taze": "taze"
   },
   "dependencies": {
-    "@gotgenes/pi-permission-system": "49.0.0",
+    "@gotgenes/pi-permission-system": "51.0.0",
     "@gotgenes/pi-subagents": "26.0.2",
-    "acorn": "8.19.0",
+    "acorn": "8.19.2",
     "iced-x86": "1.22.0"
   },
   "devDependencies": {
-    "@earendil-works/pi-ai": "1.9.0",
-    "@earendil-works/pi-coding-agent": "1.9.0",
-    "@earendil-works/pi-tui": "1.9.0",
+    "@earendil-works/pi-ai": "1.10.0",
+    "@earendil-works/pi-coding-agent": "1.10.0",
+    "@earendil-works/pi-tui": "1.10.0",
     "@types/bun": "1.4.5",
     "oxfmt": "0.82.0",
     "oxlint": "1.97.0",

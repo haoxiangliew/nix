@@ -438,7 +438,7 @@ in
                 "openai"
                 "xai"
               ];
-              openaiSearchModel = "gpt-6.2-astra";
+              openaiSearchModel = "gpt-6.3-astra";
               xaiSearchTools = [ "x_search" ];
               xaiSearchTimeoutMs = 180000;
               youtube.enabled = false;
@@ -648,7 +648,7 @@ in
         models.providers = {
           openai-codex.modelOverrides = lib.genAttrs [
             "gpt-6-luna"
-            "gpt-6.2-astra"
+            "gpt-6.3-astra"
             "gpt-6.2-sol"
           ] (lib.const { contextWindow = 872000; });
           ollama = {

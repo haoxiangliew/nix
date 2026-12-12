@@ -113,7 +113,7 @@ A speed change makes the next request write the whole context to the cache again
 | `fast.models`                  | `["claude-fable-5-2", "claude-mythos-5-2", "claude-opus-5-5"]` | Anthropic models that support fast mode                                                     |
 | `fast.beta`                    | `"fast-mode-2026-02-01"`                                       | `anthropic-beta` header that enables it                                                     |
 | `fast.costMultiplier`          | `2`                                                            | Price multiple for Anthropic fast replies                                                   |
-| `fast.ultrafastModels`         | `["gpt-6.2-astra", "gpt-6.2-sol"]`                             | `openai` models that support ultrafast                                                      |
+| `fast.ultrafastModels`         | `["gpt-6.3-astra", "gpt-6.2-sol"]`                             | `openai` models that support ultrafast                                                      |
 | `fast.ultrafastCostMultiplier` | `6`                                                            | Price multiple for ultrafast OpenAI replies                                                 |
 | `fastMode`                     | `{}`                                                           | Default speed by `provider/id`: `"fast"` or `"ultrafast"`. A missing model defaults to off. |
 
@@ -212,7 +212,7 @@ Replaces pi's footer with one line of segments. Other extensions' statuses go on
 
 ### `super-review.ts`
 
-Adds reviewers on other models to pi-review's `/review`. You pick the models after pi-review's dialogs. An Anthropic session suggests `openai-codex/gpt-6.2-astra`, and an OpenAI session suggests `anthropic/claude-fable-5-2`.
+Adds reviewers on other models to pi-review's `/review`. You pick the models after pi-review's dialogs. An Anthropic session suggests `openai-codex/gpt-6.3-astra`, and an OpenAI session suggests `anthropic/claude-fable-5-2`.
 
 The reviewers review the same change, and the session's model settles their findings over discussion rounds. After the last round, it drops disputed findings and gives each disputed priority the lowest one proposed.
 
