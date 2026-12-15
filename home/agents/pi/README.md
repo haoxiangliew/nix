@@ -193,21 +193,25 @@ The first footer line shows the selected segments. The second shows other extens
 - **Review only** reports findings without edits.
 - **Review & fix** lets the original session fix only blockers. Fresh reviewers verify each pass. The session model decides the verdict.
 
-`/end-review` cancels active work and keeps existing edits. New input, model switches and branch changes do the same. Questions stop the loop but stay open for your answer.
+`/end-review`, new input, model changes and branch changes stop the review without reverting edits. Questions stop the loop and stay open for an answer.
 
 #### Settings
 
-| Key                             | Default                    | Values                                                                     |
-| ------------------------------- | -------------------------- | -------------------------------------------------------------------------- |
-| `review.defaultMode`            | `"review"`                 | `"review"` or `"loop"`                                                     |
-| `review.primaryThinking`        | `"inherit"`                | Session level or a primary reviewer override                               |
-| `review.maxFixPasses`           | `5`                        | Batches of automatic fixes per review                                      |
-| `review.maxAttemptsPerFinding`  | `2`                        | Attempts to fix the same issue across passes                               |
-| `review.adversaries.<provider>` | First available suggestion | List of `{ "model", "thinking" }` entries. Use `[]` for the primary alone. |
+| Key                                       | Default                    | Values                             |
+| ----------------------------------------- | -------------------------- | ---------------------------------- |
+| `review.defaultMode`                      | `"review"`                 | `"review"` or `"loop"`             |
+| `review.primaryThinking`                  | `"inherit"`                | Session level or override          |
+| `review.maxFixPasses`                     | `5`                        | Fix passes per review              |
+| `review.maxAttemptsPerFinding`            | `2`                        | Attempts per finding across passes |
+| `review.reviewOnlyAdversaries.<provider>` | `[]`                       | Review only                        |
+| `review.adversaries.<provider>`           | First available suggestion | Review & fix                       |
 
-`0` disables a limit. Keep at least one enabled. Hitting a limit never counts as approval.
+`0` disables a limit. Review & fix requires at least one limit. Reaching a limit does not count as approval.
 
-Adversaries inherit session thinking unless you set `thinking`. Pi uses the first available suggestion, or none.
+Each adversary list takes `{ "model": "provider/id", "thinking": "high" }` entries.
+Omit `thinking` to inherit the session level. Use `[]` for the primary alone.
+
+For new adversaries, Pi checks saved preferences before the suggestions below. If the current mode has no saved list, Pi checks the other mode's list.
 
 | Session provider         | Adversary preference                                       |
 | ------------------------ | ---------------------------------------------------------- |
