@@ -775,6 +775,19 @@ export default function (pi: ExtensionAPI) {
       .flatMap((entry) => entryItems(entry, cfg))
       .map((item, index) => ({ ...item, text: `[${index + 1}] ${item.text}` }));
 
+    // Slash commands leave no user message. Never trust generated findings as consent.
+    if (!details.payload.request.requester.forwarded) {
+      pi.events.emit("review:fix-scope", {
+        sessionId: ctx.sessionManager.getSessionId(),
+        done: (scope: string) => {
+          items.push({
+            id: `review:${ctx.sessionManager.getLeafId()}`,
+            text: `user: I chose Review and fix in a loop. Fix and verify blockers only within this scope: ${JSON.stringify(scope)}`,
+          });
+        },
+      });
+    }
+
     const action = clip(
       plannedAction(details, branch, ctx.cwd),
       cfg.context.messageTokens * CHARS_PER_TOKEN,

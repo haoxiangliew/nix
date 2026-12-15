@@ -1,11 +1,17 @@
 ---
 name: ts-antislop
-description: Ensure the code passes the rules in https://github.com/dmmulroy/anti-slop
+description: Check TypeScript and JavaScript with anti-slop.
 disable-model-invocation: true
+metadata:
+  review-check: "true"
 ---
 
-Ensure the code passes the rules in https://github.com/dmmulroy/anti-slop. Do not install anti-slop in this repository.
+Never install anti-slop in the project. If the current review includes results, use them and skip setup and lint.
 
-If the repository's lint setup includes anti-slop, run the repository's lint command.
+If the project already runs anti-slop, use its lint command. Otherwise:
 
-Otherwise, keep one clone at `$TMPDIR/anti-slop`. If it exists, reuse it and update it with `git pull`. Run the rules from that clone.
+1. Clone `https://github.com/dmmulroy/anti-slop` into `$TMPDIR/anti-slop` or update that clone with `git pull --ff-only`.
+2. Install missing dependencies only in the clone.
+3. Run all generic rules, including `oxc/no-accumulating-spread`. Add Effect rules only if the project depends on Effect.
+
+Report setup and execution errors separately from lint findings.

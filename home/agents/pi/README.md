@@ -6,7 +6,7 @@
 
 Set `programs.pi-coding-agent.settings` in `home/agents/default.nix`. Apply the configuration, then run `/reload`.
 
-Pi reads `~/.pi/agent/settings.json`. Omitted keys use the defaults below. Unknown keys and invalid values disable the affected extension. Remove obsolete keys by hand.
+Pi reads `~/.pi/agent/settings.json` and uses the defaults below for missing keys. Unknown keys and invalid values disable the affected extension.
 
 Activation keeps packages added with `pi install` ahead of the Nix list. Removing a package from the list uninstalls it.
 
@@ -18,13 +18,9 @@ Run `/login openai-codex`, then select `openai-codex/gpt-6.2-sol` in `/model`.
 
 The build fails if an update breaks a patch in `patches/`.
 
-- `pi-review.patch` changes [pi-review](https://github.com/earendil-works/pi-review):
-  - `/end-review` keeps the editor open and shows its progress. Esc cancels.
-  - `/review custom <prompt>` reviews the change you describe.
-  - `$name` in a custom prompt, custom instructions, or `--extra` loads that skill.
-  - `super-review.ts` can add reviewers to `/review`.
 - `pi-subagents.patch` changes [pi-subagents](https://www.npmjs.com/package/@gotgenes/pi-subagents):
-  - Explore runs on the newest Haiku.
+  - Explore defaults to the newest Haiku.
+  - The review loop collects results without starting extra turns.
   - A fuzzy model name, such as `sonnet`, picks the newest match.
 - `pi-permission-system.patch` lets `auto-mode.ts` allow requests outside the project.
 - `mcp-spill.js` saves oversized MCP replies to disk and reports the path in the error.
@@ -81,7 +77,7 @@ After a denial, the agent follows the reviewer's safer alternative or asks for a
 
 ### `compaction.ts`
 
-Pi summarizes a copy of the session for compaction, `/tree` and `/end-review`. The copy includes full tool results and can reuse the prompt cache. Pi drops thinking blocks that Anthropic would discard after compaction.
+For compaction and `/tree`, pi summarizes a session copy with full tool results. It reuses the prompt cache when possible and omits thinking blocks Anthropic would discard.
 
 Pi compacts at the end of a turn when context reaches `summaryFork.compactAt`. If the summary fails, automatic compaction waits. Manual compaction and branch summaries can use pi's own summarizer.
 
@@ -192,16 +188,49 @@ The first footer line shows the selected segments. The second shows other extens
 | --------------------- | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
 | `statusline.segments` | all, in the order listed | Segments to show, in order. Any of `talk`, `autoMode`, `model`, `thinking`, `fast`, `cvp`, `cwd`, `context`, `cost`, `tokens`, `speed` |
 
-### `super-review.ts`
+### `review/`
 
-Choose extra reviewers after the `/review` dialogs. Anthropic sessions suggest `openai-codex/gpt-6.3-astra`. OpenAI sessions suggest `anthropic/claude-fable-5-2`.
+`/review [prompt]` opens the editor if you omit the prompt. Use `$name` to load a skill.
 
-The session model resolves disagreements. After the last round, it drops findings still in dispute. If only the priority remains disputed, it uses the lowest proposed priority.
+- **Review only** reports findings without edits.
+- **Review and fix in a loop** lets the original session fix blockers. Fresh reviewers check each pass for regressions. Follow-ups and human callouts never trigger edits.
 
-| Key                                  | Default | Meaning                                                                |
-| ------------------------------------ | ------- | ---------------------------------------------------------------------- |
-| `superReview.adversaries.<provider>` | none    | List of `{ "model", "thinking" }` entries. Ctrl+S saves the selection. |
-| `superReview.rounds`                 | `3`     | Discussion rounds per additional reviewer                              |
+`/end-review` stops the review and any active fix. New input, a model switch or a branch change does the same. Existing edits remain. A question stops the loop but stays open for your answer.
+
+#### Picker
+
+| Key          | Action                                                  |
+| ------------ | ------------------------------------------------------- |
+| Up / Down    | Select a row. Type to filter models.                    |
+| Left / Right | Adjust the selected value.                              |
+| Space        | Toggle the mode or an adversary.                        |
+| Tab          | Cycle thinking levels.                                  |
+| Enter / Esc  | Start or cancel the review.                             |
+| Ctrl+S       | Save defaults. Other changes apply only to this review. |
+
+#### Settings
+
+| Key                             | Default                    | Values                                                                     |
+| ------------------------------- | -------------------------- | -------------------------------------------------------------------------- |
+| `review.defaultMode`            | `"review"`                 | `"review"` or `"loop"`                                                     |
+| `review.primaryThinking`        | `"inherit"`                | Session level or a primary reviewer override                               |
+| `review.maxFixPasses`           | `5`                        | Fix passes per review                                                      |
+| `review.maxAttemptsPerFinding`  | `2`                        | Attempts per finding ID                                                    |
+| `review.adversaries.<provider>` | First available suggestion | List of `{ "model", "thinking" }` entries. Use `[]` for the primary alone. |
+
+Set either limit to `0` to disable it, but keep one enabled. Reviewers check the last pass. Remaining blockers prevent approval.
+
+The session model decides the verdict. Adversaries inherit the session's thinking level unless you set `thinking`. Pi suggests the first available model or uses the primary alone.
+
+| Session provider         | Adversary preference                                       |
+| ------------------------ | ---------------------------------------------------------- |
+| `anthropic`              | Astra via Codex, then Astra via the OpenAI API             |
+| `openai`, `openai-codex` | Fable                                                      |
+| Other                    | Fable, then Astra via Codex, then Astra via the OpenAI API |
+
+Reviewers share `maxConcurrent`. A separate agent runs skills marked `metadata.review-check: "true"` once per round. Setup errors stop the review.
+
+During fixes, auto mode trusts your original scope and mode selection, not reviewer output. Nix imports the rubric and fix instructions from [pi-review](https://github.com/earendil-works/pi-review).
 
 ### `talk.ts`
 

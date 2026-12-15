@@ -1,11 +1,8 @@
-// Extensions opt in to $name expansion because the input hook skips extension prompts.
-// Both events reply synchronously. Prepend the returned skill blocks to the expanded text.
-
 import type { AutocompleteItem, AutocompleteProvider } from "@earendil-works/pi-tui";
 
 import {
   parseSkillBlock,
-  stripFrontmatter,
+  parseFrontmatter,
   type ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
 import { readFileSync } from "node:fs";
@@ -92,13 +89,8 @@ const noCompletion: AutocompleteProvider = {
   },
 };
 
-// Pi exports a skill block parser but no builder. Check that it still accepts this format.
 function formatSkillBlock(name: string, path: string, body: string): string {
   return `<skill name="${name}" location="${path}">\nReferences are relative to ${dirname(path)}.\n\n${body}\n</skill>`;
-}
-
-function skillBlock(name: string, path: string): string {
-  return formatSkillBlock(name, path, stripFrontmatter(readFileSync(path, "utf8")).trim());
 }
 
 function formatMatchesPi(): boolean {
@@ -128,10 +120,23 @@ function expand(pi: ExtensionAPI, text: string) {
     return `${space}${name}`;
   });
 
-  return {
-    text: stripped,
-    blocks: [...used].map(([name, path]) => skillBlock(name, path)),
-  };
+  const blocks: string[] = [];
+  const checks: string[] = [];
+
+  for (const [name, path] of used) {
+    const { frontmatter, body } = parseFrontmatter<{ metadata?: { "review-check"?: string } }>(
+      readFileSync(path, "utf8"),
+    );
+
+    const block = formatSkillBlock(name, path, body.trim());
+    blocks.push(block);
+
+    if (frontmatter.metadata?.["review-check"] === "true") {
+      checks.push(block);
+    }
+  }
+
+  return { text: stripped, blocks, checks };
 }
 
 export default function (pi: ExtensionAPI) {
@@ -161,13 +166,12 @@ export default function (pi: ExtensionAPI) {
     }
   });
 
-  // Pi expands slash commands and templates after this hook.
   pi.on("input", async (event, ctx) => {
     if (event.source === "extension" || event.text.startsWith("/") || !event.text.includes("$")) {
       return { action: "continue" };
     }
 
-    // Throwing here would send the prompt without its requested skills.
+    // Pi sends the original prompt if an input handler throws.
     try {
       const { text, blocks } = expand(pi, event.text);
 

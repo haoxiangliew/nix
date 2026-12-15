@@ -89,10 +89,7 @@ interface Search {
   bytes: Buffer;
 }
 
-function needleArguments(registers: ReadonlyMap<number, Arm64Value>): {
-  source: Arm64Value;
-  size: number;
-} {
+function needleArguments(registers: ReadonlyMap<number, Arm64Value>) {
   const alternate = registers.get(2)?.kind === "integer";
   const source = alternate ? registers.get(1) : registers.get(2);
   const size = alternate ? registers.get(2) : registers.get(3);

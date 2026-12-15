@@ -14,6 +14,7 @@ const sectionsOffset = 112;
 const sectionCount = 28;
 
 const headerBytes = 592;
+
 // ImageNumberRanges ends before the header padding.
 const endOfStringHeadersOffset = 568;
 const placedConstantsOffset = 580;

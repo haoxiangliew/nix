@@ -170,7 +170,6 @@ function recordsEnd(graph: Buffer, table: Buffer, flags: number): number {
   return cursor;
 }
 
-// The first field points to the compiled image.
 function compiledProgram(graph: Buffer, table: Buffer, flags: number): Buffer {
   const record = recordsEnd(graph, table, flags);
   requireGraph(record + 16 <= graph.length);
@@ -216,6 +215,7 @@ function payload(bytes: Buffer): Buffer {
 
       return bytes.subarray(start, start + head.length + code.length + tail.length);
     }
+
     case 0x464c457f:
       return new X64Elf(bytes).fileSection(".bun");
     default:

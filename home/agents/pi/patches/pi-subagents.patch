@@ -77,3 +77,24 @@ diff --git a/src/session/model-resolver.ts b/src/session/model-resolver.ts
 +
 +  return a.length < b.length;
 +}
+diff --git a/src/service/service-adapter.ts b/src/service/service-adapter.ts
+--- a/src/service/service-adapter.ts
++++ b/src/service/service-adapter.ts
+@@ -84,3 +84,17 @@
++  // A completion notification would start an extra turn.
++  async claimResult(id: string): Promise<SubagentRecord> {
++    const record = this.manager.getRecord(id);
++    if (!record) throw new Error(`Unknown subagent: ${id}`);
++    record.claim();
++    await record.promise;
++    return toSubagentRecord(record);
++  }
++
++  // A resumed run has its own consumption state.
++  consumeResult(id: string): void {
++    this.manager.getRecord(id)?.markConsumed();
++  }
++
+   getRecord(id: string): SubagentRecord | undefined {
+     const record = this.manager.getRecord(id);
+     return record ? toSubagentRecord(record) : undefined;

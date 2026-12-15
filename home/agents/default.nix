@@ -140,6 +140,29 @@ let
     } $out/node_modules
   '';
 
+  # Loading pi-review itself would register a second /review command.
+  review =
+    let
+      source = builtins.readFile "${inputs.pi-review}/review.ts";
+      prompt =
+        name:
+        let
+          parts = lib.splitString "const ${name} = `" source;
+          body = lib.splitString "`;" (lib.last parts);
+        in
+        if builtins.length parts != 2 || builtins.length body < 2 then
+          throw "Cannot extract ${name} from pi-review"
+        else
+          pkgs.writeText name (lib.replaceStrings [ "\\`" ] [ "`" ] (builtins.head body));
+    in
+    pkgs.linkFarm "pi-review-loop" {
+      "index.ts" = ./pi/src/review/index.ts;
+      "picker.ts" = ./pi/src/review/picker.ts;
+      "round.ts" = ./pi/src/review/round.ts;
+      "rubric.md" = prompt "REVIEW_RUBRIC";
+      "fix.md" = prompt "REVIEW_FIX_FINDINGS_PROMPT";
+    };
+
   subagents = pkgs.applyPatches {
     name = "pi-subagents";
     src = npmPackage "@gotgenes/pi-subagents";
@@ -704,7 +727,7 @@ in
           "auto-mode.ts" = ./pi/src/auto-mode.ts;
           "compaction.ts" = ./pi/src/compaction.ts;
           "mcp-ancestors.ts" = ./pi/src/mcp-ancestors.ts;
-          "super-review.ts" = ./pi/src/super-review.ts;
+          "review" = review;
           "node_modules" = nodeModules {
             packages = lib.attrNames (lib.importJSON ./pi/package.json).dependencies;
             overrides."@gotgenes/pi-subagents" = subagents;
@@ -714,13 +737,6 @@ in
               "@gotgenes/pi-subagents"
             ];
           };
-          "review.ts" = "${
-            pkgs.applyPatches {
-              name = "pi-review";
-              src = inputs.pi-review;
-              patches = [ ./pi/patches/pi-review.patch ];
-            }
-          }/review.ts";
         };
         integrations = removeAttrs integrations [ "rex" ];
         skills = piSkills;

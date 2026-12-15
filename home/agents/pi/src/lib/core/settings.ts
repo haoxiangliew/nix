@@ -64,7 +64,6 @@ function describe(error: SettingsError): string[] {
   return [at ? `${at} ${error.message}` : error.message];
 }
 
-// Every schema needs a default for missing settings.
 export function loadSettings<S extends TSchema>(key: string, schema: S): Static<S> {
   const stored = Value.Pointer.Get(readSettings(), `/${key}`);
   const value: unknown = Value.Default(schema, structuredClone(stored));
@@ -97,12 +96,13 @@ export function loadOrReport<S extends TSchema>(
 }
 
 type Setting =
+  | number
   | boolean
   | string
   | readonly Setting[]
   | { readonly [key: string]: Setting | undefined };
 
-// Use a slash-separated key for nested settings. JSON.stringify omits undefined values.
+// A slash separates nested keys. An undefined value removes the key.
 export function saveSetting(key: string, value: Setting | undefined): void {
   const path = settingsPath();
   const tmp = `${path}.${process.pid}.tmp`;

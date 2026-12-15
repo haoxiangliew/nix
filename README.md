@@ -1,20 +1,14 @@
 # Nix configuration
 
-Nix manages the development environment with minimal root access. The host runs Fedora Silverblue on `x86_64-linux` or macOS on `aarch64-darwin`.
-
-## Binary caches
-
-Only trusted users can use the flake's binary caches. Before the first switch, add this line to `/etc/nix/nix.conf`. Replace `$USER` with your login name.
-
-```bash
-trusted-users = root $USER
-```
-
-On macOS, the installer sets this up. `darwin/default.nix` manages the file after the first switch.
+This flake supports Fedora Silverblue on `x86_64-linux` and macOS on `aarch64-darwin`.
 
 ## Silverblue
 
-Install [haoxiangliew/silverblue](https://github.com/haoxiangliew/silverblue) first.
+Install [haoxiangliew/silverblue](https://github.com/haoxiangliew/silverblue). Before the first switch, enable the flake's binary caches in `/etc/nix/nix.conf`. Replace `$USER` with your login name.
+
+```text
+trusted-users = root $USER
+```
 
 ### Home Manager
 
@@ -28,24 +22,16 @@ For later switches, run `home-manager switch --flake .#$USER@$HOSTNAME`.
 
 ### Captive portals
 
-DNS over TLS can prevent the portal from redirecting you to its sign-in page. Run `captive-portal` and follow the prompts. It disables DNS over TLS on one link and asks NetworkManager to check connectivity. Sign in when GNOME prompts you.
+If the sign-in page fails to load, run `captive-portal` for the active Wi-Fi link or `captive-portal wlp1s0` for a specific interface. Sign in when GNOME prompts you. The script restores DNS over TLS and flushes the DNS cache on exit, even after Ctrl+C.
 
-On exit, including Ctrl+C, the script restores the link settings and flushes the DNS cache.
-
-```bash
-captive-portal          # Use the active Wi-Fi link.
-captive-portal wlp1s0   # Choose a link.
-```
-
-To do this manually, replace `wlp1s0` with your interface:
+To disable DNS over TLS manually on `wlp1s0`:
 
 ```bash
 resolvectl dnsovertls wlp1s0 no
 nmcli networking connectivity check
-# Sign in when GNOME prompts you.
 ```
 
-Restore the link settings after sign-in:
+After signing in, restore the link settings:
 
 ```bash
 resolvectl revert wlp1s0
@@ -54,7 +40,7 @@ resolvectl flush-caches
 
 ### 1Password
 
-Use the nightly build on Silverblue. The [stable release fails on rpm-ostree](https://www.1password.community/1password-at-home-31/update-to-fedora-silverblue-fails-25075).
+Use the nightly build. The [stable release fails on rpm-ostree](https://www.1password.community/1password-at-home-31/update-to-fedora-silverblue-fails-25075).
 
 Set [Yama's ptrace scope](https://support.1password.com/linux-ptrace-scope-issue/#if-yama-is-loaded) before importing or exporting files:
 
@@ -65,6 +51,8 @@ sudo sysctl -w kernel.yama.ptrace_scope=1 | sudo tee -a /etc/sysctl.conf
 ## macOS
 
 Install [Determinate Nix](https://docs.determinate.systems/determinate-nix/#getting-started) and [Homebrew](https://brew.sh/).
+
+The installer sets `trusted-users` for binary caches. After the first switch, `darwin/default.nix` manages `/etc/nix/nix.conf`.
 
 ### nix-darwin
 
