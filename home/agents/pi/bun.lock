@@ -18,7 +18,7 @@
         "oxfmt": "0.83.0",
         "oxlint": "1.98.0",
         "oxlint-tsgolint": "7.0.2009",
-        "pi-better-background-tasks": "0.24.9",
+        "pi-better-background-tasks": "0.24.10",
         "taze": "21.3.0",
         "typebox": "1.4.9",
       },
@@ -419,9 +419,9 @@
 
     "pathe": ["pathe@2.0.3", "", {}, "sha512-WUjGcAqP1gQacoQe+OBJsFA7Ld4DyXuUIjZ5cc75cLHvJ7dtNsTugphxIADwspS+AraAUePCKrSVtPLFj/F88w=="],
 
-    "pi-better-background-tasks": ["pi-better-background-tasks@0.24.9", "", { "dependencies": { "pi-better-server": "0.18.2", "proper-lockfile": "^4.1.2" }, "peerDependencies": { "@earendil-works/pi-coding-agent": ">=1.0.0", "@earendil-works/pi-tui": ">=1.0.0", "typebox": "*" }, "bin": { "pi-background-runtime-status": "runtime-client/src/runtime/status-cli.mjs" } }, "sha512-qedHgI+IgQj225MQUXw00kZmkqBeg5R2OZHLDFSNa/bIe2xOdCGARK5l6fA8vzROKKBs90ONLDAAboi1sjYa4A=="],
+    "pi-better-background-tasks": ["pi-better-background-tasks@0.24.10", "", { "dependencies": { "pi-better-server": "0.18.3", "proper-lockfile": "^4.1.2" }, "peerDependencies": { "@earendil-works/pi-coding-agent": ">=1.0.0", "@earendil-works/pi-tui": ">=1.0.0", "typebox": "*" }, "bin": { "pi-background-runtime-status": "runtime-client/src/runtime/status-cli.mjs" } }, "sha512-9wiLcQNH5kML7EBezhU1/lAh4zK0BSR2mpnIeIFW89YwyeoAeyaWYsPT+BRqaPzkYJ9B7V25uxfuS+OYE2Y2Ng=="],
 
-    "pi-better-server": ["pi-better-server@0.18.2", "", { "dependencies": { "proper-lockfile": "^4.1.2", "semver": "7.8.5", "shell-quote": "1.12.0", "smol-toml": "1.9.0", "tsx": "^4.22.3", "yaml": "^2.9.1" }, "optionalDependencies": { "@koromix/koffi-win32-x64": "3.4.0", "fsevents": "~2.3.3" }, "peerDependencies": { "@earendil-works/pi-coding-agent": ">=1.0.0", "@earendil-works/pi-tui": ">=1.0.0", "typebox": "*" }, "hasInstallScript": true, "bin": { "pi-remote": "bin/pi-remote.mjs", "pi-better-server": "src/cli.ts", "pi-better-server-install": "scripts/install-local.mjs" } }, "sha512-1GA3J0Wfs2SUF2TS77pEs7wc4dTOyXGnQwL527zVOfA5u//sRQ1n8S117flBTyAI7KkTw1oi5Wy9sFCGbeaMdw=="],
+    "pi-better-server": ["pi-better-server@0.18.3", "", { "dependencies": { "proper-lockfile": "^4.1.2", "semver": "7.8.5", "shell-quote": "1.12.0", "smol-toml": "1.9.0", "tsx": "^4.22.3", "yaml": "^2.9.1" }, "optionalDependencies": { "@koromix/koffi-win32-x64": "3.4.0", "fsevents": "~2.3.3" }, "peerDependencies": { "@earendil-works/pi-coding-agent": ">=1.0.0", "@earendil-works/pi-tui": ">=1.0.0", "typebox": "*" }, "hasInstallScript": true, "bin": { "pi-remote": "bin/pi-remote.mjs", "pi-better-server": "src/cli.ts", "pi-better-server-install": "scripts/install-local.mjs" } }, "sha512-/vA0FpERPLKLSV7oWyfjBdZvwB8xr2C5boQtl+CnaeVhrY87YGzbWsv6GkfO72Tn9UnHxUVSr+3vIomeZAiN7g=="],
 
     "picomatch": ["picomatch@4.0.7", "", {}, "sha512-qcJu88Q2IWqJsDD529JKMdwGm/dvInW4HvQnRwiH9JtihJvzGOscDtHE3x1pBKeUOTysQ8kVmLnJ2kJu7yhcGA=="],
 
