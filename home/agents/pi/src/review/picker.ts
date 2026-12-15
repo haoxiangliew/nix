@@ -63,16 +63,15 @@ const suggestions = new Map<string, Adversary[]>([
   ["openai-codex", [fable]],
 ]);
 
-function cycle(level: Config["primaryThinking"], step: number, fromSession?: string) {
-  if (level === "inherit" && fromSession) {
-    const index = levels.findIndex((value) => value === fromSession);
+function cycle(
+  level: Config["primaryThinking"],
+  step: number,
+  session: ReturnType<ExtensionAPI["getThinkingLevel"]>,
+) {
+  const current = level === "inherit" ? session : level;
+  const next = levels[(levels.indexOf(current) + step + levels.length) % levels.length]!;
 
-    return levels[(index + 1) % levels.length]!;
-  }
-
-  const count = thinkingLevels.length;
-
-  return thinkingLevels[(thinkingLevels.indexOf(level) + step + count) % count]!;
+  return next === session ? "inherit" : next;
 }
 
 function validLimits(config: FixLimits) {
@@ -166,14 +165,14 @@ function rowHints(row: Row, others: Adversary[]) {
     return row === "primary" ? thinking : ["Enter change model", ...thinking, "Backspace remove"];
   }
 
-  return ["←→ adjust", "Enter increase"];
+  return ["←→ adjust"];
 }
 
 async function pickSettings(
   ctx: ExtensionContext,
   provider: string,
   primary: string,
-  session: string,
+  session: ReturnType<ExtensionAPI["getThinkingLevel"]>,
 ) {
   const config = loadSettings("review", Config);
 
@@ -234,17 +233,17 @@ async function pickSettings(
     ctx.ui.notify("Review defaults saved.");
   }
 
-  function adjust(step: number, fromSession?: string) {
+  function adjust(step: number) {
     if (row === "mode") {
       config.defaultMode = config.defaultMode === "review" ? "loop" : "review";
       others = drafts[config.defaultMode];
     } else if (row === "primary") {
-      config.primaryThinking = cycle(config.primaryThinking, step, fromSession);
+      config.primaryThinking = cycle(config.primaryThinking, step, session);
     } else if (row === "maxFixPasses" || row === "maxAttemptsPerFinding") {
       config[row] = Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, config[row] + step));
     } else if (isModel(row) && others[row]) {
       const target = others[row]!;
-      const level = cycle(target.thinking ?? "inherit", step, fromSession);
+      const level = cycle(target.thinking ?? "inherit", step, session);
       target.thinking = level === "inherit" ? undefined : level;
       changed.add(config.defaultMode);
     }
@@ -342,7 +341,6 @@ async function pickSettings(
           const lines = footer(theme, width, [
             "↑↓ navigate",
             ...rowHints(key, others),
-            ...(canAdd() && key !== others.length ? ["a add"] : []),
             keyText("app.models.save") + " save defaults",
             "Esc cancel",
           ]);
@@ -399,7 +397,7 @@ async function pickSettings(
             }
           } else if (isModel(row)) {
             done(row);
-          } else {
+          } else if (row === "mode") {
             adjust(1);
           }
         }
@@ -417,7 +415,7 @@ async function pickSettings(
             (row === "primary" || isModel(row)) &&
             keys.matches(data, "app.thinking.cycle")
           ) {
-            adjust(1, session);
+            adjust(1);
           }
         }
 
@@ -437,8 +435,6 @@ async function pickSettings(
             row = options[(cursor + options.length - 1) % options.length]!;
           } else if (keys.matches(data, "tui.select.down")) {
             row = options[(cursor + 1) % options.length]!;
-          } else if (matchesKey(data, "a") && canAdd()) {
-            done(others.length);
           } else {
             editRow(data, cursor);
           }
