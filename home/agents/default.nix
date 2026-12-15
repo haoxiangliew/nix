@@ -296,6 +296,25 @@ in
         packages = lib.optional pkgs.stdenv.hostPlatform.isDarwin rex;
       }
       {
+        # Let the server defer upgrades until active background tasks finish.
+        activation.upgradePiBetterServer =
+          let
+            agentDir = config.programs.pi-coding-agent.configDir;
+            target = config.home.file."${agentDir}/${piLocal.pi-better-background-tasks}".target;
+            installer = "${backgroundTasks}/node_modules/pi-better-server/scripts/install-local.mjs";
+            tools = lib.makeBinPath [
+              pkgs.gnutar
+              pkgs.gzip
+            ];
+          in
+          lib.hm.dag.entryAfter [ "linkGeneration" "orderPiPackages" ] ''
+            if [[ -z ''${oldGenPath-} || ! "$oldGenPath"/home-files/${lib.escapeShellArg target} -ef ${backgroundTasks} ]]; then
+              run env PI_CODING_AGENT_DIR=${lib.escapeShellArg agentDir} \
+                PATH="${tools}:$PATH" \
+                ${lib.getExe pkgs.nodejs} ${installer} \
+                || warnEcho "Couldn't upgrade pi-better-server"
+            fi
+          '';
         activation.orderPiPackages = lib.hm.dag.entryAfter [ "piCodingAgentMutableSettings" ] ''
           run ${orderPiPackages} ${lib.escapeShellArg "${config.programs.pi-coding-agent.configDir}/settings.json"} "''${oldGenPath-}"
         '';
