@@ -11,17 +11,12 @@ export interface BunModule {
 
 export interface StandaloneGraph {
   modules: BunModule[];
-  /** The BUNAOT image, when the graph sets HAS_COMPILED_PROGRAM. */
   program?: Buffer;
 }
 
-// A record of Bun's serialized standalone graph has six StringPointers, each a u32 offset and
-// length, then encoding, loader, format, and side bytes. Unknown layouts fail closed.
+// Each module has six offset and length pairs, then four bytes for encoding, loader, format and side.
+// Optional records follow in flag order. Compiled modules may omit JavaScript.
 // https://raw.githubusercontent.com/oven-sh/bun/ff812d42052bc5fece7521cff1965320f5f638a5/src/standalone_graph/StandaloneModuleGraph.rs
-//
-// Optional records follow the module table in Offsets.flags bit order. Bit 14,
-// HAS_COMPILED_PROGRAM, adds a record that points at a BUNAOT image, and the module records may
-// then have no JavaScript. Higher bits block.
 // https://raw.githubusercontent.com/oven-sh/bun/ff812d42052bc5fece7521cff1965320f5f638a5/src/standalone_graph/compiled_program.rs
 const recordBytes = 52;
 const offsetsBytes = 32;
@@ -32,7 +27,7 @@ const bytecodeStringTableFlag = 1 << 7;
 const startupModuleCountFlag = 1 << 8;
 const moduleInfoStringTableFlag = 1 << 9;
 
-// pi doesn't read the prelinked graph, runtime options, or linked bytecode records, so they block.
+// Pi cannot read prelinked graphs, runtime options or linked bytecode.
 const unreadRecordFlags = (1 << 11) | (1 << 12) | (1 << 13);
 
 const compiledProgramFlag = 1 << 14;
@@ -148,7 +143,6 @@ function u32(graph: Buffer, offset: number): number {
   return graph.readUInt32LE(offset);
 }
 
-// Returns the offset of the compiled program record.
 function recordsEnd(graph: Buffer, table: Buffer, flags: number): number {
   requireGraph((flags & unreadRecordFlags) === 0);
   let cursor = table.byteOffset - graph.byteOffset + table.length;
@@ -176,7 +170,7 @@ function recordsEnd(graph: Buffer, table: Buffer, flags: number): number {
   return cursor;
 }
 
-// The 16-byte record starts with the image's StringPointer.
+// The first field points to the compiled image.
 function compiledProgram(graph: Buffer, table: Buffer, flags: number): Buffer {
   const record = recordsEnd(graph, table, flags);
   requireGraph(record + 16 <= graph.length);
@@ -205,21 +199,32 @@ function parseGraph(bytes: Buffer): StandaloneGraph {
     : { modules: files, program: compiledProgram(contents, table, flags) };
 }
 
-function section(bytes: Buffer): Buffer {
+function payload(bytes: Buffer): Buffer {
   requireGraph(bytes.length >= 4);
 
   switch (bytes.readUInt32LE(0)) {
-    case 0xfeedfacf:
-      return new Arm64MachO(bytes).section("__BUN", "__bun");
+    case 0xfeedfacf: {
+      // Bun splits one graph across three adjacent file sections.
+      const image = new Arm64MachO(bytes);
+      const head = image.section("__BUN", "__bun_data");
+      const code = image.section("__BUN_CODE", "__bun_code");
+      const tail = image.section("__BUN_DATA", "__bun_data");
+      requireGraph(head.length >= 8 && code.length > 0 && tail.length > 0);
+      requireGraph(head.byteOffset + head.length === code.byteOffset);
+      requireGraph(code.byteOffset + code.length === tail.byteOffset);
+      const start = head.byteOffset - bytes.byteOffset;
+
+      return bytes.subarray(start, start + head.length + code.length + tail.length);
+    }
     case 0x464c457f:
-      return new X64Elf(bytes).section(".bun");
+      return new X64Elf(bytes).fileSection(".bun");
     default:
       throw new Error("Claude CLI module container is unsupported. Request blocked.");
   }
 }
 
 export function readStandaloneGraph(bytes: Buffer): StandaloneGraph {
-  const blob = section(bytes);
+  const blob = payload(bytes);
   requireGraph(blob.length >= 8);
   const length = readAddress(blob, 0);
   requireGraph(length <= blob.length - 8);

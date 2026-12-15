@@ -1,15 +1,5 @@
-/**
- * $name anywhere in a prompt loads that skill. pi's /skill:name works only at the start of a
- * prompt. No settings.
- *
- * Other extensions use these pi.events channels. Handlers answer synchronously, during emit.
- * - "skill-mention:autocomplete" { provide(provider) } gives a $name provider for their own
- *   editors, which pi's built-in autocomplete doesn't reach. pi-review uses it.
- * - "skill-mention:expand" { text, done(result) } expands text the user typed into an
- *   extension's prompt. done() gets { text, blocks } with the $ stripped from known skills, or
- *   { error }. The sender puts the blocks first. This extension's input handler skips extension
- *   prompts, so senders opt in here.
- */
+// Extensions opt in to $name expansion because the input hook skips extension prompts.
+// Both events reply synchronously. Prepend the returned skill blocks to the expanded text.
 
 import type { AutocompleteItem, AutocompleteProvider } from "@earendil-works/pi-tui";
 
@@ -71,7 +61,6 @@ function suggestions(skills: Map<string, Skill>, partial: string): AutocompleteI
     }));
 }
 
-// Falls back to `current` when the cursor isn't on a $name.
 function withSkills(pi: ExtensionAPI, current: AutocompleteProvider): AutocompleteProvider {
   return {
     triggerCharacters: ["$"],
@@ -89,7 +78,6 @@ function withSkills(pi: ExtensionAPI, current: AutocompleteProvider): Autocomple
   };
 }
 
-// For editors outside pi's own, which complete $name only.
 const noCompletion: AutocompleteProvider = {
   getSuggestions: async () => null,
   applyCompletion(lines, cursorLine, cursorCol, item, prefix) {
@@ -104,8 +92,7 @@ const noCompletion: AutocompleteProvider = {
   },
 };
 
-// Builds the same block as pi's /skill:name, so the TUI collapses a single skill. Pi exports a
-// parser for the block but no builder, so formatMatchesPi() checks that pi still parses it.
+// Pi exports a skill block parser but no builder. Check that it still accepts this format.
 function formatSkillBlock(name: string, path: string, body: string): string {
   return `<skill name="${name}" location="${path}">\nReferences are relative to ${dirname(path)}.\n\n${body}\n</skill>`;
 }
@@ -125,7 +112,6 @@ function formatMatchesPi(): boolean {
   );
 }
 
-// Strips the $ from known skills and returns their blocks. Throws when a skill file can't be read.
 function expand(pi: ExtensionAPI, text: string) {
   const known = loadedSkills(pi);
   const used = new Map<string, string>();
@@ -152,7 +138,6 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_start", async (_event, ctx) => {
     ctx.ui.addAutocompleteProvider((current) => withSkills(pi, current));
 
-    // The skill still reaches the model, but the TUI shows the full block instead of collapsing it.
     if (!formatMatchesPi()) {
       ctx.ui.notify(
         "pi's skill block format changed, so $name skills won't collapse. Update skill-mention.ts.",
@@ -176,14 +161,13 @@ export default function (pi: ExtensionAPI) {
     }
   });
 
-  // Pi expands /skill: and templates after this hook, so slash commands pass through.
+  // Pi expands slash commands and templates after this hook.
   pi.on("input", async (event, ctx) => {
     if (event.source === "extension" || event.text.startsWith("/") || !event.text.includes("$")) {
       return { action: "continue" };
     }
 
-    // Pi sends the original prompt when an input handler throws, so this blocks it instead. The
-    // agent would otherwise run without a skill the prompt names.
+    // Throwing here would send the prompt without its requested skills.
     try {
       const { text, blocks } = expand(pi, event.text);
 

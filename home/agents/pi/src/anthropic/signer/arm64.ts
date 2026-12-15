@@ -33,60 +33,23 @@ const seedPattern: Pattern = [
   [0x94000000, 0xfc000000],
 ];
 
-// Word indices of the calls in seedPattern.
 const seedCalls = { reset: 5, helper: 10 };
 
-// MOVZ/STRB of the first two request path bytes.
-const signerStart: Pattern = [
-  [0x52800008, 0xffe0001f],
-  [0x3902e3e8, 0xffffffff],
-  [0x52800009, 0xffe0001f],
-  [0x3902e7e9, 0xffffffff],
-];
+const signerLookback = 2048;
+const signerLookahead = 2048;
 
-// The final stores write the fifth checksum digit and the first four digits.
-const signerEnd: Pattern = [
-  [0x39001109, 0xffffffff],
-  [0xbd000100, 0xffffffff],
-];
-
-// Maximum instructions to scan on either side of the seed sequence.
-const signerLookback = 512;
-const signerLookahead = 512;
-
-// The helper scan covers the search calls and their argument setup.
 const helperWords = 230;
 
 // Word offsets of the hash entry points from the reset function.
 const hashEntries = { update: 19, digest: 114 };
 
-// Calls in the signer block, in order.
-const signerCallLayout = [
-  "search",
-  "search",
-  "search",
-  "reset",
-  "helper",
-  "search",
-  "update",
-  "helper",
-  "quote",
-  "update",
-  "update",
-  "digest",
-] as const;
-
-// Needle sources of the request path, body marker, placeholder, and model marker searches.
-const searchSources = ["stack", "address", "stack", "address"] as const;
-
 // ADD x0, x9, #offset and ADD x1, x9, #end around the checksum digits.
 const checksumStart: Pattern = [[0x91000120, 0xffc003ff]];
 const checksumEnd: Pattern = [[0x91000121, 0xffc003ff]];
 
-// USHL shift vectors that extract the checksum digits.
 const checksumShifts = [-8n, 0n, -16n, -12n];
 
-// Both checksum shift loads use one ADRP. The USHL and NOP between them don't change its register.
+// Both loads use the same ADRP. Neither intervening instruction changes its register.
 const sharedChecksumPage: Pattern = [
   [0x90000000, 0x9f000000], // ADRP
   [0x3dc00000, 0xffc00000], // LDR Q
@@ -126,33 +89,42 @@ interface Search {
   bytes: Buffer;
 }
 
+function needleArguments(registers: ReadonlyMap<number, Arm64Value>): {
+  source: Arm64Value;
+  size: number;
+} {
+  const alternate = registers.get(2)?.kind === "integer";
+  const source = alternate ? registers.get(1) : registers.get(2);
+  const size = alternate ? registers.get(2) : registers.get(3);
+  requireSupported(source?.kind === "address" || source?.kind === "stack");
+  requireSupported(size?.kind === "integer" && size.value > 0 && size.value <= searchLimit);
+
+  return { source, size: size.value };
+}
+
 function searchBytes(
   image: Arm64MachO,
   registers: ReadonlyMap<number, Arm64Value>,
   stack: ReadonlyMap<number, number>,
 ): Search {
-  const source = registers.get(2);
-  const size = registers.get(3);
-  requireSupported(source !== undefined && source.kind !== "integer" && size?.kind === "integer");
-  requireSupported(size.value > 0 && size.value <= searchLimit);
+  const { source, size } = needleArguments(registers);
 
   if (source.kind === "address") {
-    return { kind: source.kind, bytes: Buffer.from(image.slice(source.value, size.value)) };
+    return { kind: "address", bytes: Buffer.from(image.slice(source.value, size)) };
   }
 
-  const bytes = Buffer.alloc(size.value);
+  requireSupported(source.kind === "stack");
+  const bytes = Buffer.alloc(size);
 
-  for (let index = 0; index < size.value; index += 1) {
+  for (let index = 0; index < size; index += 1) {
     const byte = stack.get(source.value + index);
     requireSupported(byte !== undefined);
     bytes[index] = byte;
   }
 
-  return { kind: source.kind, bytes };
+  return { kind: "stack", bytes };
 }
 
-// Tracks constants through straight-line code only and returns the needle of each call
-// to searchTarget. Callers check the reconstructed checksum against captured CLI requests.
 function readSearches(
   image: Arm64MachO,
   words: readonly number[],
@@ -162,9 +134,11 @@ function readSearches(
   const result: Search[] = [];
 
   trackCalls(words, address, (target, registers, stack) => {
-    if (target === searchTarget) {
-      result.push(searchBytes(image, registers, stack));
+    if (target !== searchTarget) {
+      return;
     }
+
+    result.push(searchBytes(image, registers, stack));
   });
 
   return result;
@@ -216,11 +190,23 @@ function signerBlock(image: Arm64MachO, seed: Block): Block {
   const text = image.textContaining(seed.address);
   const lower = Math.max(text.address, seed.address - signerLookback * 4);
   const before = image.words(lower, (seed.address - lower) / 4);
-  const address = lower + uniquePattern(before, signerStart) * 4;
+  let start = -1;
+
+  for (let index = before.length - 1; index >= 0; index -= 1) {
+    if (before[index] === 0xd65f03c0) {
+      start = index + 1;
+      break;
+    }
+  }
+
+  requireSupported(start !== -1, "ARM64 signer start");
+  const address = lower + start * 4;
   const afterSeed = seed.address + seed.words.length * 4;
   const textEnd = text.address + text.size;
   const tail = image.words(afterSeed, Math.min(signerLookahead, (textEnd - afterSeed) / 4));
-  const end = afterSeed + (uniquePattern(tail, signerEnd) + signerEnd.length) * 4;
+  const ret = tail.indexOf(0xd65f03c0);
+  requireSupported(ret !== -1, "ARM64 signer end");
+  const end = afterSeed + ret * 4;
 
   return { address, words: image.words(address, (end - address) / 4) };
 }
@@ -236,26 +222,23 @@ function verifyReset(image: Arm64MachO, address: number): void {
 function signerCalls(image: Arm64MachO, seed: Block, block: Block) {
   const seedCall = (index: number) => branchTarget(seed.address + index * 4, seed.words[index]!);
   const reset = seedCall(seedCalls.reset);
-  const targets = calls(block.words, block.address);
-  requireSupported(targets.length === signerCallLayout.length);
+  const seedIndex = (seed.address - block.address) / 4;
+  requireSupported(Number.isInteger(seedIndex) && seedIndex >= 0);
+  const targets = calls(block.words.slice(seedIndex), seed.address);
+  const helper = seedCall(seedCalls.helper);
+  const update = reset + hashEntries.update * 4;
+  const digest = reset + hashEntries.digest * 4;
+  const known = new Set([reset, helper, update, digest]);
+  const search = targets.find((target) => !known.has(target));
+  const firstUpdate = targets.indexOf(update);
 
-  const entries = {
-    search: targets[0]!,
-    reset,
-    helper: seedCall(seedCalls.helper),
-    update: reset + hashEntries.update * 4,
-    digest: reset + hashEntries.digest * 4,
-    quote: targets[signerCallLayout.indexOf("quote")]!,
-  };
-
-  requireSupported(targets.every((target, index) => target === entries[signerCallLayout[index]!]));
-  requireSupported(entries.quote !== entries.search);
+  requireSupported(search !== undefined && firstUpdate >= 0, "ARM64 signer searches and update");
+  requireSupported(targets.indexOf(digest) > firstUpdate, "ARM64 signer digest");
   verifyReset(image, reset);
 
-  return { search: entries.search, helper: entries.helper, quote: entries.quote };
+  return { search, helper };
 }
 
-// Returns how many bytes past the body marker the signer searches for the placeholder.
 function windowLimit(block: Block, placeholder: Buffer): number {
   const window = immediate(block.words[uniquePattern(block.words, windowPattern)]!);
   requireSupported(window >= placeholder.length);
@@ -283,18 +266,8 @@ function checksumLayout(image: Arm64MachO, block: Block, placeholder: Buffer) {
   return { checksumOffset, checksumDigits };
 }
 
-function omissionMarkers(
-  image: Arm64MachO,
-  helper: number,
-  search: number,
-  quote: number,
-): CliOmission[] {
+function omissionMarkers(image: Arm64MachO, helper: number, search: number): CliOmission[] {
   const words = image.words(helper, helperWords);
-  const targets = calls(words, helper);
-  const helperCalls = [search, search, quote, search];
-
-  requireSupported(targets.length === helperCalls.length + 2);
-  requireSupported(helperCalls.every((target, index) => targets[index] === target));
   const searches = readSearches(image, words, helper, search);
 
   requireSupported(
@@ -311,21 +284,20 @@ export function extractArm64CliSigner(bytes: Buffer): CliSignerConfig {
   const targets = signerCalls(image, seed, block);
   const searches = readSearches(image, block.words, block.address, targets.search);
 
-  requireSupported(
-    searches.length === searchSources.length &&
-      searches.every((item, index) => item.kind === searchSources[index]),
-  );
-
+  requireSupported(searches.length === 4, "ARM64 signer search count");
   const [path, bodyMarker, placeholder, modelMarker] = searches.map((item) => item.bytes);
-  requireSupported(path!.equals(requestPath));
+  requireSupported(path?.equals(requestPath) === true, "ARM64 request path");
+  requireSupported(bodyMarker?.equals(Buffer.from('"system":[')) === true, "ARM64 body marker");
+  requireSupported(modelMarker?.equals(Buffer.from('"model":"')) === true, "ARM64 model marker");
+  requireSupported(placeholder?.equals(Buffer.from("cch=00000")) === true, "ARM64 placeholder");
 
   return {
     seed: seedValue(seed),
-    bodyMarker: bodyMarker!,
-    modelMarker: modelMarker!,
-    omissions: omissionMarkers(image, targets.helper, targets.search, targets.quote),
-    placeholder: placeholder!,
-    window: windowLimit(block, placeholder!),
-    ...checksumLayout(image, block, placeholder!),
+    bodyMarker,
+    modelMarker,
+    omissions: omissionMarkers(image, targets.helper, targets.search),
+    placeholder,
+    window: windowLimit(block, placeholder),
+    ...checksumLayout(image, block, placeholder),
   };
 }

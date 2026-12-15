@@ -1,4 +1,4 @@
-// Stops waiting when `signal` aborts but leaves `pending` running for other callers.
+// Cancel the wait without canceling the work other callers share.
 export function awaitAbort<T>(pending: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (signal === undefined) {
     return pending;
@@ -46,7 +46,7 @@ export function cached<T>(
   return pending;
 }
 
-// Like cached, but keeps a failure too, so later callers get the same error without a rerun.
+// Reuse failures as well as successful results.
 export function cachedOutcome<T>(
   cache: Map<string, Promise<T>>,
   key: string,

@@ -65,7 +65,6 @@ export class Arm64MachO {
     }
 
     requireSupported(cursor === end);
-    // Requires exactly one __TEXT,__text section.
     this.find("__TEXT", "__text");
     this.texts = this.sections
       .filter((section) => section.name === "__text")
@@ -99,7 +98,7 @@ export class Arm64MachO {
     for (let i = 0; i < count; i += 1) {
       const section = cursor + 72 + i * 80;
 
-      // Split __TEXT.N segments still label their sections as __TEXT.
+      // Sections in __TEXT.N segments still use the __TEXT label.
       this.sections.push({
         segment,
         segmentName,
@@ -111,7 +110,7 @@ export class Arm64MachO {
     }
   }
 
-  // Zero-fill sections have no file data, so check only the selected section.
+  // Zero-fill sections have no file data. Validate only the requested section.
   private checked(section: NamedSection): MachSection {
     requireRange(this.bytes, section.offset, section.size);
     requireSection(section.segment, section);

@@ -2,7 +2,6 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { statSync } from "node:fs";
 import { join } from "node:path";
 
-// The directory keeps the extension's old name, so saved identities and catalogs carry over.
 export function billingFilePath(name: string): string {
   return join(getAgentDir(), "extensions", "anthropic-billing", name);
 }

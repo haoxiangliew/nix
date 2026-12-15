@@ -8,32 +8,24 @@ import {
 } from "./identity.ts";
 import { cliArguments, mockReply, okText, runLocalCli } from "./profile.ts";
 
-// Bun's format 5 image. A later format blocks until its layout is checked.
-// https://raw.githubusercontent.com/oven-sh/WebKit/ed67c459b78a45320c138dbedad0ec89cd77ee8f/Source/JavaScriptCore/aot/image/AOTImageFormat.h
-// https://raw.githubusercontent.com/oven-sh/WebKit/ed67c459b78a45320c138dbedad0ec89cd77ee8f/Source/JavaScriptCore/aot/image/AOTImageText.h
-// https://raw.githubusercontent.com/oven-sh/WebKit/ed67c459b78a45320c138dbedad0ec89cd77ee8f/Source/JavaScriptCore/aot/image/AOTImageText.cpp
 const imageMagic = Buffer.from("BUNAOT01", "latin1");
-const formatVersion = 5;
+const formatVersion = 6;
 const sectionsOffset = 112;
-const sectionCount = 27;
+const sectionCount = 28;
 
-// ImageHeader ends with ImageNumberRanges. Its size isn't pinned, so compiledImage checks that the
-// first section starts at headerBytes.
-const headerBytes = 576;
-const endOfStringHeadersOffset = headerBytes - 16;
-const placedConstantsOffset = headerBytes - 4;
+const headerBytes = 592;
+// ImageNumberRanges ends before the header padding.
+const endOfStringHeadersOffset = 568;
+const placedConstantsOffset = 580;
+const stringConstantsSection = 15;
 const textSection = 13;
 const longStringsSection = 12;
-const stringConstantsSection = 15;
 const stringHeadersSection = 17;
-const placedLengthBits = 7;
 const recordLengthBits = 8;
 const sixteenBitFlag = 1 << 24;
 
-// The image has the salt but not the code that samples the prompt, so the indices and padding
-// come from the CLI's answers to these probes. The first probe is longer than indexLimit, so it
-// never pads. profile.ts's probePrompt isn't here, so the profile capture checks the result with
-// a new prompt.
+// The image contains the salt but not the sampling rules. The first probe needs no padding.
+// The profile check uses a different prompt to verify the result.
 const fingerprintProbes = [
   "abcdefghijklmnopqrstuvwxyz0123456789",
   "Answer with the word OK only.",
@@ -43,7 +35,7 @@ const fingerprintProbes = [
 const indexLimit = 32;
 const paddings = ["0", " "];
 
-// Each salt costs about 30,000 hashes. More salts means the image changed.
+// Each candidate costs about 30,000 hashes.
 const saltBudget = 128;
 
 const piPrompt = "You are Claude Code, Anthropic's official CLI for Claude.";
@@ -98,38 +90,14 @@ function compiledImage(program: Buffer): Buffer {
 function textAt(text: Buffer, start: number, length: number, wide: boolean): string {
   const bytes = wide ? length * 2 : length;
 
-  if (start > text.length || bytes > text.length - start) {
+  if (start < 0 || start > text.length || bytes > text.length - start) {
     blocked("string is out of range");
   }
 
   return text.subarray(start, start + bytes).toString(wide ? "utf16le" : "latin1");
 }
 
-// StringConstants holds the string cells, then one hash per placed constant. The placed
-// constants are the first numberOfPlacedConstants cells.
-function placedStrings(image: Buffer): string[] {
-  const text = sectionRange(image, textSection);
-  const words = sectionRange(image, stringConstantsSection);
-  const placed = image.readUInt32LE(placedConstantsOffset);
-
-  if (words.length % 4 !== 0 || placed > words.length / 8) {
-    blocked("string constants changed");
-  }
-
-  return Array.from({ length: placed }, (_, index) => {
-    const word = words.readUInt32LE(index * 4);
-    const length = word & ((1 << placedLengthBits) - 1);
-
-    if (length < 2) {
-      blocked("placed string changed");
-    }
-
-    return textAt(text, word >>> placedLengthBits, length, false);
-  });
-}
-
-// A range without length bits indexes LongStrings, where a short range takes one word and a long
-// one takes three.
+// LongStrings uses one word for short ranges and three for long ones.
 function listedRange(longs: Buffer, index: number): TextRange {
   const at = index * 4;
 
@@ -151,19 +119,12 @@ function listedRange(longs: Buffer, index: number): TextRange {
   return { start: longs.readUInt32LE(at + 4), length: longs.readUInt32LE(at + 8) };
 }
 
-function recordedStrings(image: Buffer): string[] {
+function recordedStrings(image: Buffer, records: Buffer): string[] {
   const text = sectionRange(image, textSection);
-  const records = sectionRange(image, stringHeadersSection);
   const longs = sectionRange(image, longStringsSection);
-  const end = image.readUInt32LE(endOfStringHeadersOffset);
   const strings: string[] = [];
 
-  if (records.length % 8 !== 0 || end > records.length / 8) {
-    blocked("string records changed");
-  }
-
-  // A record with no flags has no text.
-  for (let offset = 0; offset < end * 8; offset += 8) {
+  for (let offset = 0; offset < records.length; offset += 8) {
     const range = records.readUInt32LE(offset);
     const flags = records.readUInt32LE(offset + 4);
 
@@ -184,22 +145,92 @@ function recordedStrings(image: Buffer): string[] {
   return strings;
 }
 
+// x64 stores virtual addresses. ARM64 stores offsets into the text section.
+function headerStrings(image: Buffer, records: Buffer): string[] {
+  const text = sectionRange(image, textSection);
+  const address = image.readBigUInt64LE(56) + BigInt(text.byteOffset - image.byteOffset);
+  const strings: string[] = [];
+
+  for (let offset = 0; offset < records.length; offset += 24) {
+    const length = records.readUInt32LE(offset + 4);
+    const characters = records.readBigUInt64LE(offset + 8);
+
+    if (length === 0) {
+      continue;
+    }
+
+    // Static headers use flagIs8Bit. Relative records use is16BitFlag.
+    const wide = (records.readUInt32LE(offset + 16) & 4) === 0;
+    strings.push(textAt(text, Number(characters - address), length, wide));
+  }
+
+  return strings;
+}
+
+function imageStrings(image: Buffer): string[] {
+  const records = sectionRange(image, stringHeadersSection);
+  const count = image.readUInt32LE(endOfStringHeadersOffset);
+
+  // Position-independent images have no load address.
+  if (count > 0 && image.readBigUInt64LE(56) === 0n && records.length === count * 8) {
+    return recordedStrings(image, records);
+  }
+
+  if (count > 0 && image.readBigUInt64LE(56) !== 0n && records.length === count * 24) {
+    return headerStrings(image, records);
+  }
+
+  blocked("string table changed");
+}
+
+function prefixFromAttribution(attribution: string): string {
+  const fields = attribution.indexOf(" cc_");
+
+  if (fields <= 0) {
+    blocked("attribution prefix changed");
+  }
+
+  return attribution.slice(0, fields);
+}
+
+function profilePath(image: Buffer): string {
+  const text = sectionRange(image, textSection);
+  const words = sectionRange(image, stringConstantsSection);
+  const count = image.readUInt32LE(placedConstantsOffset);
+  const endpoint = "/api/oauth/profile";
+  let occurrences = 0;
+
+  // Each constant uses seven bits for the length and a separate word for the hash.
+  if (words.length % 4 !== 0 || count > words.length / 8) {
+    blocked("string constants changed");
+  }
+
+  for (let index = 0; index < count; index += 1) {
+    const word = words.readUInt32LE(index * 4);
+    const length = word & 127;
+    const start = word >>> 7;
+
+    if (length < 2 || start + length > text.length) {
+      blocked("placed string changed");
+    }
+
+    if (length === endpoint.length && text.toString("latin1", start, start + length) === endpoint) {
+      occurrences += 1;
+    }
+  }
+
+  if (occurrences !== 1) {
+    blocked("OAuth profile path changed or is ambiguous");
+  }
+
+  return endpoint;
+}
+
 function exactly(values: readonly string[], value: string, description: string): string {
   return one(
     values.filter((item) => item === value),
     description,
   );
-}
-
-function attributionPrefix(placed: readonly string[]): string {
-  const marker = " cc_version=";
-  const strings = new Set(placed);
-
-  const prefixes = placed.filter(
-    (value) => value.endsWith(":") && strings.has(`${value}${marker}`),
-  );
-
-  return one(prefixes, "compiled attribution prefix");
 }
 
 function indexChoices(): number[][] {
@@ -227,19 +258,18 @@ function matches(observation: Observation, candidate: Fingerprint, version: stri
 }
 
 function fingerprint(
-  placed: readonly string[],
-  recorded: readonly string[],
+  strings: readonly string[],
   version: string,
   observations: readonly Observation[],
 ): Fingerprint {
-  exactly(recorded, "sha256", "compiled hash algorithm");
+  exactly(strings, "sha256", "compiled hash algorithm");
 
   const digestLength = one(
     [...new Set(observations.map((item) => item.suffix.length))],
     "compiled fingerprint length",
   );
 
-  const salts = [...new Set(placed.filter((value) => /^[0-9a-f]{12}$/.test(value)))];
+  const salts = [...new Set(strings.filter((value) => /^[0-9a-f]{12}$/.test(value)))];
   const [first, ...rest] = observations;
 
   if (first === undefined || salts.length > saltBudget) {
@@ -268,13 +298,8 @@ function fingerprint(
   return one(found, "compiled fingerprint");
 }
 
-function fingerprintSuffix(
-  serialized: string,
-  prompt: string,
-  prefix: string,
-  version: string,
-): string {
-  const stamped = attributionFields(probeAttribution(serialized, prompt), prefix).get("cc_version");
+function fingerprintSuffix(attribution: string, prefix: string, version: string): string {
+  const stamped = attributionFields(attribution, prefix).get("cc_version");
   const suffix = stamped?.slice(version.length + 1);
 
   if (
@@ -299,8 +324,7 @@ async function observe(launcher: string, model: string, text: string): Promise<s
     timeoutMessage: "Claude CLI compiled identity probe timed out. Request blocked.",
     failureMessage: "Claude CLI compiled identity probe failed. Request blocked.",
     async handle(request) {
-      // Claim the first request before reading its body, so a later title or quota request
-      // can't replace the probe.
+      // Reserve the first request before awaiting its body. Title and quota requests can race it.
       if (first === undefined) {
         first = request.text();
         await first;
@@ -329,25 +353,30 @@ export async function readCompiledIdentity(
   program: Buffer,
 ): Promise<ScannedIdentity> {
   const image = compiledImage(program);
-  const placed = placedStrings(image);
-  const recorded = recordedStrings(image);
-  const prefix = attributionPrefix(placed);
+  const strings = imageStrings(image);
+  const path = profilePath(image);
   const observations: Observation[] = [];
+  let prefix: string | undefined;
 
   for (const prompt of fingerprintProbes) {
     const serialized = await observe(launcher, model, prompt);
-
-    observations.push({ prompt, suffix: fingerprintSuffix(serialized, prompt, prefix, version) });
+    const attribution = probeAttribution(serialized, prompt);
+    prefix ??= prefixFromAttribution(attribution);
+    observations.push({ prompt, suffix: fingerprintSuffix(attribution, prefix, version) });
   }
 
-  const hash = fingerprint(placed, recorded, version, observations);
-  exactly(recorded, sentPrompt, "compiled sent identity prompt");
+  if (prefix === undefined) {
+    blocked("attribution prefix changed");
+  }
+
+  const hash = fingerprint(strings, version, observations);
+  exactly(strings, sentPrompt, "compiled sent identity prompt");
 
   return {
     prefix,
     ...hash,
-    profilePath: exactly(placed, "/api/oauth/profile", "compiled OAuth profile path"),
-    origin: exactly(recorded, "https://api.anthropic.com", "compiled first-party origin"),
-    piPrompt: exactly(recorded, piPrompt, "compiled identity prompt"),
+    profilePath: path,
+    origin: exactly(strings, "https://api.anthropic.com", "compiled first-party origin"),
+    piPrompt: exactly(strings, piPrompt, "compiled identity prompt"),
   };
 }

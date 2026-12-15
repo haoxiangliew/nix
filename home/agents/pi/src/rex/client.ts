@@ -11,11 +11,10 @@ import { CommandError, parseOutput, runCommand, readLines } from "../lib/core/in
 
 export const REX_TIMEOUT_MS = 2000;
 
-// Rex's --timeout ends a slow call with a message about what timed out. The process gets this much
-// longer before pi kills it, in case Rex hangs.
+// Give Rex time to report its own timeout before pi kills it.
 const BACKSTOP_MS = 1000;
 
-// Other blocks, such as `rex forward` tunnels, aren't panes and have none of a terminal's methods.
+// Nonterminal blocks such as `rex forward` tunnels lack pane methods.
 export const TERMINAL = "com.superlogical.terminal";
 
 // The CLI of the server this terminal belongs to. nix-darwin drops its directory from PATH.
@@ -24,7 +23,7 @@ const REX = process.env.REX_BIN_DIR === undefined ? "rex" : join(process.env.REX
 // Rex exits with this when a target, such as a block, doesn't exist.
 const NOT_FOUND_EXIT = 3;
 
-// Rex commands that deliver input to a terminal. `rex api call` delivers it only with this method.
+// Only one `rex api call` method sends terminal input.
 const SENDS = new Set(["send", "send-key"]);
 const SEND_METHOD = "block.event";
 
@@ -33,7 +32,6 @@ type Exec = Pick<ExtensionAPI, "exec">;
 export class RexError extends Error {
   constructor(
     message: string,
-    // Rex couldn't find the target, such as a block that closed.
     readonly notFound: boolean,
     options?: ErrorOptions,
   ) {
@@ -48,8 +46,7 @@ const Block = Type.Object({
   window_id: Type.Optional(Type.String()),
 });
 
-// Every block in a session, including detached ones, which a session's view leaves out. Rex sends
-// null or leaves out an empty list.
+// Unlike the session view, this list includes detached blocks.
 export const BlockList = Type.Object({
   blocks: Type.Optional(Type.Union([Type.Array(Block), Type.Null()])),
 });
@@ -62,8 +59,7 @@ export const SessionList = Type.Object({
   ),
 });
 
-// One session's tabs and their panes. Floating panes are in later layers. Rex sends null or leaves
-// out an empty list, as for a session with no tabs.
+// Floating panes appear in later layers.
 export const SessionView = Type.Object({
   active_window_id: Type.Optional(Type.Union([Type.String(), Type.Null()])),
   windows: Type.Optional(
@@ -109,7 +105,6 @@ export const WorktreeRemoved = Type.Object({
   closed_tabs: Type.Number(),
 });
 
-// worktree.lua's state file, which maps each worktree tab to its worktree.
 export const WorktreeState = Type.Object({
   windows: Type.Record(
     Type.String(),
@@ -122,7 +117,6 @@ const StatusRecord = Type.Object({
   id: Type.Optional(Type.Union([Type.String(), Type.Null()])),
   state: Type.String(),
   effective_app: Type.Optional(Type.Union([Type.String(), Type.Null()])),
-  // The process that reported the record.
   owner: Type.Optional(Type.Union([Type.Object({ pid: Type.Number() }), Type.Null()])),
 });
 
@@ -130,8 +124,7 @@ export type StatusRecord = Static<typeof StatusRecord>;
 
 export const ProgramStatus = Type.Object({ records: Type.Array(StatusRecord) });
 
-// panes.lua's result. Rex encodes an empty Lua table as an object, so the script leaves empty lists
-// out.
+// panes.lua omits empty lists because Rex encodes empty Lua tables as objects.
 export const Lookup = Type.Object({
   // The session that holds pi's pane.
   session_id: Type.String(),
@@ -182,7 +175,6 @@ export const NewSession = Type.Object({
 
 export const Size = Type.Object({ columns: Type.Number(), rows: Type.Number() });
 
-// Rex leaves out the foreground process, or sends null, when it can't tell.
 export const Process = Type.Object({
   foreground: Type.Optional(
     Type.Union([
@@ -190,8 +182,7 @@ export const Process = Type.Object({
       Type.Null(),
     ]),
   ),
-  // Null or left out while the program runs. The code is -1 when it has none, as when a signal
-  // ended it.
+  // A running program has no exit record. Rex uses -1 for exits without a code, such as signals.
   last_exit: Type.Optional(
     Type.Union([
       Type.Object({ exit_code: Type.Number(), error: Type.Optional(Type.String()) }),
@@ -206,7 +197,6 @@ const SessionEvent = Type.Object({
   }),
 });
 
-// Any line of `rex events --json`. A session's events have the type `session_event`.
 const ServerEvent = Type.Object({ type: Type.String() });
 
 const ClientConnected = Type.Object({
@@ -228,14 +218,9 @@ const StatusChanged = Type.Object({
 
 const StatusRemoved = Type.Object({ ids: Type.Array(Type.String()), reason: Type.String() });
 
-// Removal reasons that mean the program is gone. A live program can clear its own records, as pi
-// does while it suspends, and a reset or eviction drops records of programs that still run.
+// A reset, eviction or suspension can remove records while the program still runs.
 const GONE = new Set(["child_exited", "prompt", "foreground"]);
 
-/**
- * What a watch needs from a session's events. `id` is the record's, and empty for the root record,
- * which holds the program's own state.
- */
 export type RexEvent =
   | { kind: "connected"; pid?: number }
   | { kind: "status"; block: string; id: string; status: string }
@@ -244,8 +229,7 @@ export type RexEvent =
 
 export type PaneEvent = Exclude<RexEvent, { kind: "connected" }>;
 
-// An event Rex sends in an undocumented shape stops the watch, so pi doesn't silently miss a state
-// change.
+// Stop on unknown event shapes rather than miss a state change.
 function invalid(what: string, payload: string): Error {
   return new Error(`unexpected Rex ${what} event: ${payload.slice(0, 200)}`);
 }
@@ -285,21 +269,17 @@ function recordId(record: StatusRecord): string {
   return record.id ?? "";
 }
 
-// A blocked record with an id makes the agent blocked. Otherwise the agent has the root record's
-// state.
+// A blocked child record overrides the root state.
 function blockedById(states: Iterable<[string, string]>): boolean {
   return [...states].some(([id, state]) => id !== "" && state === "blocked");
 }
 
-/** Tracks one pane's records to give the agent's state, as blockedById describes. */
 export function paneStatus() {
-  // Record states by id, with "" for the root.
   const states = new Map<string, string>();
-  // Ids an event reported, which are newer than a lookup.
+  // Events take precedence over the initial lookup.
   const reported = new Set<string>();
 
   return {
-    /** Fills in the records no event has reported yet, from a program_status lookup. */
     seed(records: StatusRecord[]): void {
       for (const record of records) {
         const id = recordId(record);
@@ -310,7 +290,6 @@ export function paneStatus() {
       }
     },
 
-    /** Returns the agent's state after an event, or undefined while it's unknown. */
     update(event: PaneEvent): WatchEvent | undefined {
       if (event.kind === "exited") {
         return { kind: "exited" };
@@ -333,7 +312,6 @@ export function paneStatus() {
   };
 }
 
-/** Parses one line of `rex events --json`, or returns undefined for an event a watch ignores. */
 export function parseEvent(line: string): RexEvent | undefined {
   const parsed: unknown = JSON.parse(line);
 
@@ -379,10 +357,6 @@ export function parseEvent(line: string): RexEvent | undefined {
   return blockEvent(payload);
 }
 
-/**
- * The root record, which holds the program's own state, or undefined when it reports none. Its
- * state is the agent's, as blockedById describes.
- */
 export function rootRecord(status: Static<typeof ProgramStatus>): StatusRecord | undefined {
   const root = status.records.find((record) => recordId(record) === "");
 
@@ -414,7 +388,6 @@ export async function rex(
   const call = `rex ${args.slice(0, 2).join(" ")}`;
   const argv = [...timeoutFlag(request), ...args];
 
-  // Warns that a killed send may have reached the terminal.
   try {
     return await runCommand(pi, REX, argv, { call, timeout: timeout + BACKSTOP_MS, signal });
   } catch (error) {
@@ -448,9 +421,8 @@ export async function rexJson<T extends TSchema>(
 }
 
 /**
- * Streams a session's events. `session` is a session ID, or the ID of a pane in that session.
- * Resolves once Rex reports this stream's own connection, so no event after that is missed.
- * onFail gets errors and the stream ending, but not close().
+ * `session` accepts a session or pane ID. The promise resolves when Rex confirms this
+ * connection. Errors and unexpected stream endings call onFail. Explicit close() does not.
  */
 export function subscribe(
   session: string,

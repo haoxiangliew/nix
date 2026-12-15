@@ -26,7 +26,7 @@ export const RemoveParams = Type.Object({
   cwd: RepoCwdParam,
   force: Type.Optional(
     Type.Boolean({
-      description: "Discard the worktree's uncommitted changes. Only when the user says to.",
+      description: "Discard uncommitted changes only when the user says to.",
     }),
   ),
 });
@@ -35,7 +35,6 @@ export function describeWorktree({ path, branch }: { path: string; branch?: stri
   return `worktree ${tildify(path)}${branch === undefined ? "" : ` on \`${branch}\``}`;
 }
 
-/** Refuses worktree arguments for an agent that isn't placed in a worktree. */
 export function checkWorktreePlacement(params: {
   placement?: string;
   branch?: string;

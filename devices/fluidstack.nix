@@ -7,8 +7,7 @@
   };
   users.users.hao.home = "/Users/hao";
 
-  # Falcon, Kandji and Code42 make link and rename syscalls about 50 times slower while Nessus
-  # scans run, which stalls inline store optimisation.
+  # During Nessus scans, endpoint security slows link and rename calls enough to stall store optimisation.
   determinateNix.customSettings.auto-optimise-store = lib.mkForce false;
   home-manager.users.hao.home.stateVersion = "26.05";
 

@@ -1,7 +1,6 @@
 /**
- * Finds the terminal multiplexer whose pane runs pi. Panes inherit environment variables such as
- * HERDR_ENV and REX_BLOCK from whatever started the multiplexer, so this walks pi's process
- * ancestry instead, and the nearest multiplexer wins.
+ * Nested panes can inherit HERDR_ENV and REX_BLOCK from an outer multiplexer.
+ * Use the nearest multiplexer in pi's process tree instead.
  */
 
 import { execFileSync } from "node:child_process";

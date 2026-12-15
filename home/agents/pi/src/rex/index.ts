@@ -1,7 +1,6 @@
 /**
- * Tools that run agents and commands in Rex panes, in any session. They watch the state agents
- * report to Rex with OSC 7501. panes.lua looks up panes, and worktree.lua opens git worktrees as
- * tabs. home/agents/default.nix links both into ~/.config/rex.
+ * Agents report their state to Rex with OSC 7501. home/agents/default.nix links panes.lua
+ * and worktree.lua into ~/.config/rex.
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -70,8 +69,7 @@ const SEND_TIMEOUT_MS = 15_000;
 // Capture returns the whole scrollback, which can be large.
 const CAPTURE_TIMEOUT_MS = 10_000;
 
-// worktree.lua can wait 11 minutes for another call on the same worktree, then give
-// `git worktree add` 10 minutes, since it checks out every file. A minute more covers the rest.
+// Allow 11 minutes for the worktree lock, 10 for `git worktree add` and one for other work.
 const WORKTREE_TIMEOUT_MS = (660 + 600 + 60) * 1000;
 
 // Rex's default, for each request a worktree.lua action makes.
@@ -80,30 +78,24 @@ const WORKTREE_REQUEST_MS = 10_000;
 // panes.lua makes a few requests per session and pane, each with REX_TIMEOUT_MS.
 const LOOKUP_TIMEOUT_MS = 10_000;
 
-// How long a new agent gets to report its first state.
 const START_TIMEOUT_MS = 30_000;
 
-// How many lines rex_start shows of a pane whose agent exited during startup.
 const STARTUP_LINES = 20;
 
-// Rex has no event for output, so a `wait_for` wait reads the pane this often at first.
+// Rex has no output events, so `wait_for` polls the pane.
 const OUTPUT_CHECK_MS = 500;
 
-// Each check captures the whole scrollback, so the wait between checks doubles up to this.
+// Back off because each check reads the whole scrollback.
 const MAX_OUTPUT_CHECK_MS = 5000;
 
-// A command with `wait_for` prints this line first. Shell startup output, such as direnv's, is
-// above it, and `wait_for` matches only the lines below it.
+// The marker excludes shell startup output, such as direnv's, from `wait_for`.
 const OUTPUT_MARK = "--- rex_run ---";
 
-// Names the file that command makes after it prints the mark.
 const STARTED_ENV = "PI_REX_RUN_STARTED";
 
-// A command that clears the scrollback clears the mark too. The file tells its pane from one whose
-// command hasn't started.
+// The file proves the command started even if it cleared the scrollback.
 const ANNOUNCE_START = `printf '%s\\n' '${OUTPUT_MARK}'\ntouch "$${STARTED_ENV}"`;
 
-// What rex_start says about an agent that can't take its first prompt yet.
 const NOT_READY = new Map([
   ["blocked", "is blocked during startup"],
   ["error", "failed during startup"],
@@ -113,7 +105,7 @@ const ownBlock = multiplexer === "rex" ? process.env.REX_BLOCK : undefined;
 
 const CONFIG_HOME = process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config");
 
-// worktree.lua's exit status for a worktree it won't remove, since it has uncommitted changes.
+// worktree.lua refuses to remove a dirty worktree with this exit status.
 const DIRTY_EXIT = 10;
 
 // Run as a script, not as the configuration's action, which Rex stops after 30 seconds.
@@ -123,16 +115,14 @@ const PANES_SCRIPT = join(CONFIG_HOME, "rex", "panes.lua");
 
 const SHELL_FLAVOR = `${TERMINAL}.shell`;
 
-// rex_run's command runs in `$SHELL -i -c`, so it takes the user's shell syntax, aliases and
-// functions. Rex starts a pane's program from the user's shell too, after that shell's prompt
-// hooks, such as direnv's, so their environment reaches the command.
+// `$SHELL -i -c` loads the user's aliases and functions. Rex already ran prompt hooks
+// such as direnv in the parent shell.
 const USER_SHELL = process.env.SHELL ?? "/bin/sh";
 
 const REX_STATE = join(process.env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "rex");
 
 const WORKTREE_STATE = join(REX_STATE, "worktrees.json");
 
-// Rex names the escape key `escape`, but `esc` is what a model is likely to send.
 const KEY_ALIASES = new Map([["esc", "escape"]]);
 
 const NAME_PATTERN = "^[a-z][a-z0-9_-]{0,31}$";
@@ -156,7 +146,7 @@ const WatchParams = Type.Object({
 const SessionParam = Type.Optional(
   Type.String({
     description:
-      "Rex session to open in, by label or ID. Default yours. A label no session has creates that session, with the new pane alone in its first tab.",
+      "Rex session label or ID. Defaults to your session. A new label creates a session with only the new pane in its first tab.",
   }),
 );
 
@@ -178,7 +168,7 @@ const WorktreeFields = {
   branch: Type.Optional(
     Type.String({
       description:
-        "Branch to check out. A new one starts from `base`, and one that only a remote has tracks it.",
+        "Branch to check out. New branches start from `base`. Remote-only branches get a local tracking branch.",
     }),
   ),
   base: BaseParam,
@@ -326,7 +316,6 @@ interface Placed {
   made?: string;
 }
 
-/** The session a new pane goes in, and for a split, the pane it splits. */
 interface Location {
   session: string;
   anchor: string;
@@ -352,7 +341,6 @@ interface WorktreeActions {
   worktree_remove: { branch?: string; path?: string; cwd: string; force: boolean };
 }
 
-/** A worktree.lua action that failed, with the exit status of the `rex do` that ran it. */
 class WorktreeError extends Error {
   constructor(
     message: string,
@@ -363,10 +351,7 @@ class WorktreeError extends Error {
   }
 }
 
-/**
- * Counts a pane's events, so a check can wait for the next event after it ran. One check waits at
- * a time.
- */
+// Only one check can wait for the next event at a time.
 function eventCounter() {
   let count = 0;
   let wake: (() => void) | undefined;
@@ -381,7 +366,6 @@ function eventCounter() {
       wake?.();
     },
 
-    /** Waits up to `ms` for an event after the count was `seen`. */
     async wait(seen: number, ms: number, signal: AbortSignal | undefined): Promise<void> {
       if (count !== seen) {
         return;
@@ -416,8 +400,7 @@ function exitMessage({ exit_code: code, error }: Exit, pattern: string): string 
   return `It ${how} before its output matched \`${pattern}\`. Its pane stays open with the output. Read it with rex_read, and close it with rex_close.`;
 }
 
-// The lines the command printed, or undefined before it starts. A started command with no mark on
-// screen cleared it, so every line is its output.
+// If the command started and cleared the marker, all remaining output is its own.
 function commandOutput(screen: string, started: boolean): string[] | undefined {
   const lines = screen.split("\n");
   const mark = lines.indexOf(OUTPUT_MARK);
@@ -429,7 +412,7 @@ function commandOutput(screen: string, started: boolean): string[] | undefined {
   return lines.slice(mark + 1);
 }
 
-/** Follows a pane's events. A stream that fails wakes the wait, and the next check throws its error. */
+// A stream failure wakes the waiter. The next check throws the error.
 async function follow(pane: string) {
   const events = eventCounter();
   let failure: Error | undefined;
@@ -448,7 +431,6 @@ async function follow(pane: string) {
   );
 
   return {
-    /** Throws the stream's failure, or returns the count of events so far, for wait. */
     check(): number {
       if (failure !== undefined) {
         throw failure;
@@ -462,8 +444,8 @@ async function follow(pane: string) {
   };
 }
 
-// The root record counts only while the process that reported it is still in the foreground. A
-// done or error record outlives its program, and input would then go to the shell instead.
+// A done or error record can outlive its program. Check the foreground process to avoid
+// sending input to the shell.
 function liveRoot(
   records: StatusRecord[],
   foreground: number | undefined,
@@ -522,7 +504,7 @@ function tabIn(
   return window;
 }
 
-// The worktree each worktree tab shows. worktree.lua writes the file when it opens its first tab.
+// worktree.lua creates the file when it opens its first tab.
 async function worktreeTabs(): Promise<Map<string, { path: string; branch?: string }>> {
   const json = await readFile(WORKTREE_STATE, "utf8").catch((cause: unknown) => {
     if (cause instanceof Error && "code" in cause && cause.code === "ENOENT") {
@@ -562,7 +544,6 @@ function newSessionLabel(sessionLabel: string, tab?: string): string {
   return sessionLabel;
 }
 
-// Detached panes are in no tab.
 function tabHeading(pane: Pane, worktrees: Map<string, { path: string; branch?: string }>): string {
   if (pane.window_id === undefined) {
     return "Detached panes";
@@ -574,7 +555,6 @@ function tabHeading(pane: Pane, worktrees: Map<string, { path: string; branch?: 
   return `Tab \`${pane.window_label ?? "-"}\` (${pane.window_id}${shows})`;
 }
 
-// A session's panes in tab order, with detached panes last.
 function sessionPanes(one: LookupSession, mine: boolean): Pane[] {
   const windows = one.windows ?? [];
   const order = new Map(windows.map((window, index) => [window.window_id, index]));
@@ -594,8 +574,7 @@ function sessionPanes(one: LookupSession, mine: boolean): Pane[] {
       session_label: one.label,
       mine,
       agent: liveRoot(block.records ?? [], block.foreground?.pid),
-      // A shell reports its directory with OSC 7. A pane that runs an agent directly reports none,
-      // so it gets its foreground process's directory.
+      // Agents that run without a shell lack an OSC 7 directory.
       cwd: cwdOf(block.pwd ?? block.foreground?.cwd),
     }));
 }
@@ -605,7 +584,6 @@ function inSession(pane: string): string[] {
   return ["-s", pane];
 }
 
-// home/agents/default.nix links the scripts the tools run into ~/.config/rex.
 async function checkInstalled(script: string, what: string): Promise<void> {
   await access(script).catch((cause: unknown) => {
     throw new Error(
@@ -652,21 +630,19 @@ export default function (pi: ExtensionAPI) {
 
   const own = ownBlock;
 
-  // Names of agents whose worktree is still being made, which checkName treats as taken.
+  // Reserve agent names during worktree creation.
   const reserved = new Set<string>();
 
-  // How many calls are opening a pane in each session, by ID. dropSession doesn't kill such a session.
+  // Keep sessions alive while calls open panes.
   const opening = new Map<string, number>();
 
-  // Sessions this process made. A failed start in one kills it when nothing is left there.
   const madeHere = new Set<string>();
 
   function run(args: string[], timeout?: number, signal?: AbortSignal): Promise<string> {
     return rex(pi, args, timeout, signal);
   }
 
-  // Rex sets REX_BLOCK in a pane but no REX_SESSION, and pi's tab can move to another session. So
-  // this asks Rex which session holds pi's pane now.
+  // Rex sets only REX_BLOCK. Look up the session each time because tabs can move.
   async function ownSession(signal?: AbortSignal): Promise<string> {
     const args = ["whoami", "--json"];
 
@@ -683,8 +659,6 @@ export default function (pi: ExtensionAPI) {
     return rexJson(pi, SessionView, args, REX_TIMEOUT_MS, signal);
   }
 
-  // Every pane in every session, pi's own session first, from one run of panes.lua. A session or
-  // pane that closes meanwhile is skipped.
   async function panes(options: LookupOptions, signal?: AbortSignal): Promise<Pane[]> {
     await checkInstalled(PANES_SCRIPT, "look up panes");
 
@@ -701,17 +675,15 @@ export default function (pi: ExtensionAPI) {
     return ordered.flatMap((one) => sessionPanes(one, one.session_id === found.session_id));
   }
 
-  // Names are block labels, which Rex doesn't keep unique. A bare name in pi's session wins,
-  // then one in any session. `session/name` picks the session. The lookup reads no pane's status,
-  // so a pane whose status lookup fails can't hide another.
+  // Rex allows duplicate labels. Prefer pi's session for bare names. Skip status lookups
+  // so a failure in one pane can't hide another.
   async function blockOf(target: string, signal?: AbortSignal): Promise<Pane> {
     const all = await panes({}, signal);
     const slash = target.lastIndexOf("/");
     const inOne = slash === -1 ? undefined : target.slice(0, slash);
     const name = slash === -1 ? target : target.slice(slash + 1);
 
-    // Block IDs contain `:` and names pi gives panes don't. A label with `:` set in Rex itself can
-    // only be reached by its block ID.
+    // Use the block ID for labels set in Rex that contain `:`.
     const byId = name.includes(":");
 
     const matches = all.filter(
@@ -786,7 +758,7 @@ export default function (pi: ExtensionAPI) {
     return { pane, name, status };
   }
 
-  // A paste keeps a multi-line prompt in one message, and Enter submits it.
+  // Paste multiline prompts as one message.
   async function submit(pane: string, prompt: string, signal?: AbortSignal): Promise<void> {
     const event = { type: "paste", payload: { text: prompt } };
     const params = JSON.stringify({ block_id: pane, event });
@@ -807,8 +779,8 @@ export default function (pi: ExtensionAPI) {
     tools: "rex",
     agentOf,
     exited: (error) => error instanceof RexError && error.notFound,
-    // Events report only changes, so the records from before the stream started come from a lookup.
-    // Without them, a dialog that closes would leave the agent blocked.
+    // Events report only changes. Without the initial records, closing a dialog can leave
+    // the agent marked as blocked.
     subscribe: async (pane, onEvent, onFail) => {
       const status = paneStatus();
 
@@ -843,9 +815,8 @@ export default function (pi: ExtensionAPI) {
     screen: capture,
   });
 
-  // A session no app shows keeps its panes at 80x24, so a pane in another session splits right
-  // without a size check. pi's own session is usually the one the user sees. `horizontal` puts
-  // the new pane on the right, and `vertical` below.
+  // Hidden sessions report 80x24 regardless of display size. Only check sizes in pi's
+  // session, which the user usually sees.
   async function splitDirection(
     { anchor, mine }: Location,
     signal: AbortSignal | undefined,
@@ -896,7 +867,6 @@ export default function (pi: ExtensionAPI) {
     return { id: found.session_id, named: `session \`${found.label ?? found.session_id}\`` };
   }
 
-  // The focused pane of a tab, by label or window ID, or of the active tab.
   async function tabAnchor(
     id: string,
     named: string,
@@ -934,8 +904,7 @@ export default function (pi: ExtensionAPI) {
     return placeIn(found, ownId, { ...params, placement }, signal);
   }
 
-  // A session with no panes, as when its last agent exited, has nothing to split, so the pane opens
-  // a tab there.
+  // An empty session has no pane to split.
   async function placementIn(
     id: string,
     ownId: string,
@@ -980,7 +949,7 @@ export default function (pi: ExtensionAPI) {
     return { session: id, anchor, elsewhere: ` in tab \`${tabName}\`${ofSession}`, mine };
   }
 
-  // Parallel starts split a pane one at a time, so each sees the layout the last one left.
+  // Serialize splits so each uses the latest layout.
   function splitPane(
     name: string | undefined,
     where: Location,
@@ -1005,7 +974,6 @@ export default function (pi: ExtensionAPI) {
     });
   }
 
-  // The name labels both the tab and its pane.
   async function createTab(
     name: string | undefined,
     where: Location,
@@ -1019,8 +987,7 @@ export default function (pi: ExtensionAPI) {
     return firstBlock(created);
   }
 
-  // A new session whose first tab, named after the pane, holds only the new pane. Callers hold the
-  // session's lock, so no other call has a pane there yet.
+  // Callers hold the session lock, so no other call has opened a pane here yet.
   async function createSession(
     name: string | undefined,
     sessionLabel: string,
@@ -1042,9 +1009,7 @@ export default function (pi: ExtensionAPI) {
     return { session: created.session_id, pane: firstBlock(first) };
   }
 
-  // Counts a call that opens a pane in a session, until it ends. Returns the function that ends
-  // the count. It waits for a dropSession check in the session to finish, so a pane can't open
-  // between that check and the kill.
+  // Wait for dropSession so a pane can't open between the empty check and the kill.
   async function holdOpen(id: string): Promise<() => void> {
     await serial(`drop ${id}`, async () => {
       opening.set(id, (opening.get(id) ?? 0) + 1);
@@ -1061,16 +1026,14 @@ export default function (pi: ExtensionAPI) {
     };
   }
 
-  // Closes the call's pane, if it has one, in a session this process made. Then it kills the session
-  // if no pane is left and no call in this process is opening one there. The count covers only calls
-  // in this process that name the session. A pane that another process, or a worktree call without
-  // `session`, is opening can still lose its session.
+  // Only calls in this process that name the session count as pending. Other processes
+  // and worktree calls without `session` can still lose the session as they open a pane.
   async function dropSession(id: string, pane: string | undefined): Promise<void> {
     if (pane !== undefined) {
       await closePane(pane);
     }
 
-    // Any block, such as a forward's tunnel, keeps the session, since killing it would end that too.
+    // Killing the session would also close nonterminal blocks such as tunnels.
     await serial(`drop ${id}`, async () => {
       const args = ["block", "ls", "-s", id, "--json"];
       const listed = await unlessGone(rexJson(pi, BlockList, args));
@@ -1081,15 +1044,13 @@ export default function (pi: ExtensionAPI) {
     });
   }
 
-  // Closes a pane if the task fails, and its session too if this process made it.
   function orRemove<T>(pane: string, made: string | undefined, task: () => Promise<T>): Promise<T> {
     return made === undefined
       ? orClose(pane, task)
       : orCleanUp(task, () => dropSession(made, pane), `Closing session ${made}`);
   }
 
-  // Opens a pane where `session` and `tab` say. A call that names a session holds the session's
-  // lock while it finds or makes the session and opens the pane, so parallel calls make it once.
+  // Lock by session name so parallel calls create the session only once.
   async function placePane(
     name: string | undefined,
     placement: "split" | "tab" | undefined,
@@ -1164,7 +1125,6 @@ export default function (pi: ExtensionAPI) {
     });
   }
 
-  // Without a name, the pane keeps Rex's default label. Without a program, it runs the user's shell.
   async function openPane(
     name: string | undefined,
     placement: "split" | "tab" | undefined,
@@ -1184,8 +1144,7 @@ export default function (pi: ExtensionAPI) {
         };
   }
 
-  // Names are unique across sessions, so a bare name finds one agent from any of them. A name
-  // reserved for an agent whose worktree is still being made is taken too.
+  // Require unique names across sessions so bare names work everywhere.
   async function checkName(name: string, signal: AbortSignal | undefined): Promise<void> {
     if (reserved.has(name)) {
       throw new Error(
@@ -1202,8 +1161,7 @@ export default function (pi: ExtensionAPI) {
     }
   }
 
-  // A failed call leaves a pane it opened, which this closes before it rethrows. The pane may have
-  // closed already, when its program exited.
+  // The pane may have closed when its program exited.
   function orClose<T>(pane: string, task: () => Promise<T>): Promise<T> {
     return orCleanUp(task, () => closePane(pane), `Closing pane ${pane}`);
   }
@@ -1212,8 +1170,7 @@ export default function (pi: ExtensionAPI) {
     await unlessGone(run(["block", "close", ...inSession(pane), pane]));
   }
 
-  // Runs one of worktree.lua's actions as pi's pane, so it knows which tab and directory pi is in.
-  // Its errors are its own messages, without the rex command around them.
+  // Run as pi's pane so worktree.lua uses pi's tab and directory.
   async function worktreeAction<A extends keyof WorktreeActions, T extends TSchema>(
     schema: T,
     action: A,
@@ -1238,8 +1195,7 @@ export default function (pi: ExtensionAPI) {
     return parseOutput(schema, stdout, action);
   }
 
-  // The session's lock covers only finding or making the session, so parallel calls make it once.
-  // worktree_open can take minutes, so it runs outside the lock, counted by holdOpen.
+  // worktree_open can take minutes. Keep the session alive with holdOpen outside the lock.
   async function openWorktree(
     request: WorktreeRequest,
     cwd: string,
@@ -1270,8 +1226,7 @@ export default function (pi: ExtensionAPI) {
     const drop = () => dropSession(id, shell);
     const opened = await orCleanUp(open, drop, `Closing session ${id}`);
 
-    // This closes the new session's shell, and kills the session if that leaves it empty, as when
-    // the worktree's tab is open in another session.
+    // The new session may be empty if another session already has the worktree tab.
     if (shell !== undefined) {
       await (opened.block_id === undefined ? drop() : orClose(opened.block_id, drop));
     }
@@ -1279,9 +1234,8 @@ export default function (pi: ExtensionAPI) {
     return { opened, made: opened.session_id === id ? id : undefined };
   }
 
-  // worktree.lua opens tabs only in an existing session, so a new session starts with a shell,
-  // which openWorktree closes once the worktree's tab opens. The count starts here, under the lock,
-  // so dropSession can't kill the session before worktree_open starts.
+  // worktree.lua needs an existing session. Start a temporary shell and count the call
+  // under the lock so dropSession can't kill the session before worktree_open starts.
   async function worktreeSession(
     wanted: string,
     cwd: string,
@@ -1298,8 +1252,7 @@ export default function (pi: ExtensionAPI) {
     return { id: created.session, shell: created.pane, release: await holdOpen(created.session) };
   }
 
-  // A session by label or ID, counted by holdOpen, or undefined if there's none. dropSession can kill
-  // the session while holdOpen waits, so this looks it up again after.
+  // Recheck because dropSession can kill the session while holdOpen waits.
   async function heldSession(
     wanted: string,
     signal: AbortSignal | undefined,
@@ -1349,8 +1302,7 @@ export default function (pi: ExtensionAPI) {
     return worktreeAction(WorktreeOpened, "worktree_open", args, signal);
   }
 
-  // Rex keeps the pane of a program that fails quickly open, so the error shows what the agent
-  // printed before orRemove closes its pane.
+  // Rex leaves the pane open on early failure. Capture the error before cleanup.
   async function startupExit(pane: string, cause?: unknown): Promise<Error> {
     let screen: string | undefined;
 
@@ -1369,7 +1321,6 @@ export default function (pi: ExtensionAPI) {
     return new Error(`The agent exited during startup.${output}`, { cause });
   }
 
-  // A pane that closed counts as an exit.
   function startupState(
     pane: string,
     signal: AbortSignal | undefined,
@@ -1383,8 +1334,7 @@ export default function (pi: ExtensionAPI) {
     });
   }
 
-  // The agent's first state, or undefined if it reports none in time, as when it shows a startup
-  // dialog first. The event stream starts before the first check, so a later state wakes the wait.
+  // Subscribe before checking to catch later changes. A startup dialog can delay the first state.
   async function firstState(
     pane: string,
     signal: AbortSignal | undefined,
@@ -1431,9 +1381,8 @@ export default function (pi: ExtensionAPI) {
       : { target: { kind: "agent", pane, name }, found };
   }
 
-  // The exit is read first, since Rex reports it after the program's last output. The start file is
-  // read before the screen, so a screen read before the command started never counts as cleared. A
-  // pane that closed ends the wait.
+  // Check exit before capture to include the last output. Check the start file before
+  // capture so a screen from before startup never counts as cleared.
   async function readOutput(
     pane: string,
     startFile: string,
@@ -1455,8 +1404,6 @@ export default function (pi: ExtensionAPI) {
     }
   }
 
-  // Reads the pane less often as time goes on. A pane event, such as its program exiting, wakes the
-  // wait early.
   async function waitOutput(
     pane: string,
     startFile: string,
@@ -1516,8 +1463,6 @@ export default function (pi: ExtensionAPI) {
     return { pane, running: `Running \`${params.command}\` in pane \`${pane}\`, in ${where}.` };
   }
 
-  // ANNOUNCE_START runs in the command's own shell, after that shell's startup output. The start
-  // file is needed only while the wait lasts.
   async function runAndWait(
     params: Static<typeof RunParams>,
     pattern: RegExp,
@@ -1555,8 +1500,7 @@ export default function (pi: ExtensionAPI) {
     return `${running} The pane stays open with its output after it exits. Read it with rex_read, and close it with rex_close.`;
   }
 
-  // A worktree's open tab is used from any session, so a message names the tab's session when it
-  // isn't pi's own.
+  // The worktree tab may belong to another session.
   async function sessionNote(id: string, signal: AbortSignal | undefined): Promise<string> {
     if (id === (await ownSession(signal))) {
       return "";
@@ -1567,7 +1511,6 @@ export default function (pi: ExtensionAPI) {
     return ` of session \`${found?.label ?? id}\``;
   }
 
-  // worktree.lua splits the worktree's tab when it's open, or opens one, with the agent in it.
   async function worktreePane(
     params: Static<typeof StartParams>,
     command: string[],
@@ -1624,8 +1567,7 @@ export default function (pi: ExtensionAPI) {
 
     checkWorktreePlacement(params);
 
-    // `git worktree add` can take minutes, so the name is reserved instead of holding the lock that
-    // other starts wait on.
+    // Reserve the name without blocking other starts during `git worktree add`.
     const { pane, where, made } =
       placement === "worktree"
         ? await inWorktree(params, command, cwd, signal)
@@ -1641,7 +1583,7 @@ export default function (pi: ExtensionAPI) {
     name: "rex_start",
     label: "Rex Start",
     description:
-      "Start a coding agent in a new Rex pane next to yours, in a new tab, in another or a new session, or in a git worktree's tab, and optionally give it its first task. With a prompt, you get a message when the agent is done, idle, blocked, or failed. A prompt that starts with `/` instead returns the agent's state and screen, like rex_watch. The user's focus stays where it is. The pane closes when the agent exits.",
+      "Start a coding agent beside your Rex pane, in a new tab, in another or new session, or in a git worktree tab. Optionally send a first task. Prompts notify you when the agent is done, idle, blocked, or failed. Prompts starting with `/` return the state and screen instead, as in rex_watch. Focus stays put. The pane closes when the agent exits.",
     promptSnippet:
       "Start an agent in a new Rex pane, tab, or worktree, with an optional first task",
     promptGuidelines: [
@@ -1688,8 +1630,8 @@ export default function (pi: ExtensionAPI) {
       'Create a git worktree, or open an existing one by `path` or `branch`, in its own Rex tab. It starts no agent, so a new tab has only a shell. Your own tools stay in your directory. A new worktree goes in the directory ~/.config/rex/worktree.json sets. For changes on a branch, use rex_start with `placement: "worktree"` instead, which starts an agent in the worktree\'s tab.',
     promptSnippet: "Open a git worktree in a Rex tab to read it yourself",
     promptGuidelines: [
-      "Make, open, and remove git worktrees with rex_worktree, rex_start, and rex_worktree_remove instead of `git worktree add` or `git worktree remove`, so each gets a Rex tab. This includes checkouts for reviewing a PR.",
-      "Don't edit a worktree you opened with rex_worktree. Your tools stay in your own checkout, so relative paths change your checkout, not the worktree. Use rex_worktree only to read a branch, such as a PR's, with absolute paths.",
+      "Use rex_worktree, rex_start, and rex_worktree_remove instead of `git worktree add` or `git worktree remove` so each worktree gets a Rex tab. This includes PR reviews.",
+      "Use rex_worktree only to read a branch, such as a PR branch. Use absolute paths. Don't edit the worktree. Relative paths point to your own checkout.",
     ],
     parameters: WorktreeParams,
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
@@ -1709,10 +1651,10 @@ export default function (pi: ExtensionAPI) {
     name: "rex_worktree_remove",
     label: "Rex Worktree Remove",
     description:
-      "Remove a git worktree and close its Rex tabs, which ends any agent running there. Its branch is kept. Refuses a worktree with uncommitted changes unless `force` is set, the repository's main checkout, and the worktree or tab you run in.",
+      "Remove a git worktree, close its Rex tabs and stop their agents. Keep the branch. Rex refuses to remove the main checkout or your current worktree or tab. Uncommitted changes require `force`.",
     promptSnippet: "Remove a git worktree and close its Rex tabs",
     promptGuidelines: [
-      "Remove a worktree with rex_worktree_remove when you made it and its work is committed and done, or when the user asks. Pass `force: true` only when the user says to discard its uncommitted changes.",
+      "Use rex_worktree_remove when the user asks or when you created the worktree and finished and committed its work. Pass `force: true` only if the user says to discard uncommitted changes.",
     ],
     parameters: RemoveParams,
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
@@ -1750,12 +1692,12 @@ export default function (pi: ExtensionAPI) {
   const watchTool = defineTool({
     name: "rex_watch",
     label: "Rex Watch",
-    description: `Prompt a Rex agent in any session or send it keys. A prompt returns right away, and you get a message when the agent is done, idle, blocked, or failed. Keys wait ${KEYS_SETTLE_MS / 1000} seconds, then return the agent's state and screen. So does a prompt that starts with \`/\`, after up to ${STALL_MS / 1000} seconds for the agent to start working. With only \`agent\`, wait on an agent that's already working.`,
+    description: `Prompt a Rex agent in any session or send it keys. Regular prompts return immediately and notify you when the agent is done, idle, blocked, or failed. Keys and prompts starting with \`/\` return the agent's state and screen. Keys wait ${KEYS_SETTLE_MS / 1000} seconds. Slash commands wait up to ${STALL_MS / 1000} seconds for work to start. Pass only \`agent\` to wait for work in progress.`,
     promptSnippet: "Prompt a Rex agent or send it keys, and get a message when it settles",
     promptGuidelines: [
       "After you prompt a Rex agent, end your turn or keep working until its message arrives. Don't poll it with rex_read, bash, or `sleep`. Keys and slash commands return the agent's state and screen, so don't check on it after them.",
       "To prompt several Rex agents at once, call rex_watch once per agent in parallel.",
-      "When a Rex agent is blocked on an approval or a question, read it with rex_read and ask the user before you answer it with keys.",
+      "If a Rex agent needs approval or an answer, use rex_read and ask the user before sending keys.",
       "Agents you didn't start, including ones in other Rex sessions, belong to the user. Prompt or send keys to one only when the user asks.",
     ],
     parameters: WatchParams,
@@ -1790,7 +1732,7 @@ export default function (pi: ExtensionAPI) {
       "Read a Rex agent's state and recent output, or any pane's output, in any session, without blank lines. Read an agent after its message arrives.",
     promptSnippet: "Read a Rex agent's state and recent output, or a pane's output",
     promptGuidelines: [
-      "If rex_read doesn't show a Rex agent's whole response, ask the agent to write it to a file and reply with the path, then read the file.",
+      "If rex_read cuts off the response, ask the agent to save it to a file and reply with the path. Then read the file.",
     ],
     parameters: ReadParams,
     async execute(_toolCallId, params, signal) {
@@ -1825,7 +1767,7 @@ export default function (pi: ExtensionAPI) {
     name: "rex_agents",
     label: "Rex Agents",
     description:
-      "List the agents in every Rex session's panes, which are the programs that report their state to Rex, under their session and tab: name, block ID, program, state, and working directory. `(you)` marks your own pane, and worktree tabs show their worktree. Reach an agent in another session as `session/name`.",
+      "List all programs that report state to Rex, grouped by session and tab. Each entry shows the agent name, block ID, program, state, and working directory. `(you)` marks your pane. Worktree tabs show their worktree. Use `session/name` for agents in other sessions.",
     promptSnippet: "List the agents running in Rex, in every session",
     parameters: Type.Object({}),
     async execute(_toolCallId, _params, signal) {
@@ -1872,10 +1814,10 @@ export default function (pi: ExtensionAPI) {
     name: "rex_run",
     label: "Rex Run",
     description:
-      "Run a shell command in a new Rex pane next to yours, in a new tab, or in another session, where the user can watch it. It runs in the user's interactive shell, with that shell's syntax, aliases and direnv. The pane stays open with the output after the command exits, with no shell to type into. With `wait_for`, wait until a line of its output matches, or until the command exits first, which reports its exit status. The user's focus stays where it is.",
+      "Run a command where the user can watch it without changing focus. Open a Rex pane beside yours, in a new tab, or in another session. The user's interactive shell supplies its syntax, aliases and direnv. The pane keeps the output after exit but accepts no shell input. `wait_for` waits for a matching output line or reports the exit status if the command exits first.",
     promptSnippet: "Run a command in a new Rex pane the user can watch",
     promptGuidelines: [
-      "Use rex_run for a command the user should see in Rex, such as a dev server. Run commands only you need with bash or background tasks.",
+      "Use rex_run for commands the user should see, such as a dev server. Otherwise use bash or background tasks.",
       "A rex_run pane stays open after its command exits, so close it with rex_close once its output isn't needed.",
     ],
     parameters: RunParams,
@@ -1904,8 +1846,8 @@ export default function (pi: ExtensionAPI) {
         return text(`${focused}.`);
       }
 
-      // The app shows one session at a time, and only switches for the CLI with Remote Control on.
-      // Rex reports that refusal like any other failure, so every failure says the pane is focused.
+      // Rex can't distinguish disabled Remote Control from other switch failures.
+      // The pane already has focus in its session.
       const tab = found.window_id === undefined ? [] : [`window_id=${found.window_id}`];
       const select = ["do", "session.select", `session_id=${found.session_id}`, ...tab];
 

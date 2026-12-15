@@ -1,7 +1,6 @@
 const fieldNameCharacters = new Set("abcdefghijklmnopqrstuvwxyz0123456789_");
 
-// Fields are " name=value;" entries. Names are lowercase snake_case, so an interpolated NUL
-// can only appear in a value.
+// Field names allow only lowercase snake_case, so a NUL can occur only in a value.
 export function attributionEntries(source: string): [string, string][] {
   const entries = source.split(";");
 

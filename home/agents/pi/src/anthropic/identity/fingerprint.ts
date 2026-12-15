@@ -26,7 +26,6 @@ interface FunctionPattern {
 
 const hashPattern: FunctionPattern = {
   parameters: 2,
-  // The two adjacent declarations may be combined into one statement.
   minimumStatements: 2,
   normalizedStatements: 3,
   code: [
@@ -69,8 +68,7 @@ function blocked(): never {
   throw new Error("Claude CLI fingerprint relationships changed. Request blocked.");
 }
 
-// Treat `let a = x, b = y` and two declarations identically, without changing
-// evaluation order or accepting extra statements. Never modify the shared AST.
+// Split combined declarations without changing evaluation order or the shared syntax tree.
 function split(statement: Statement): Statement[] {
   if (statement.type === "VariableDeclaration") {
     return statement.declarations.map((declaration) => ({
@@ -109,8 +107,7 @@ function functions(module: Program): FunctionDeclaration[] {
 function functionCandidate(node: FunctionDeclaration, pattern: FunctionPattern): boolean {
   const items = node.body.body;
 
-  // Check lengths without copying or visiting potentially enormous UI bodies.
-  // Normalization only splits declarations; it never removes a statement.
+  // Check length before walking large bodies. Splitting declarations can only increase the count.
   if (
     node.params.length !== pattern.parameters ||
     items.length < pattern.minimumStatements ||
@@ -176,8 +173,7 @@ function cryptoImport(module: Program, identifier: AnyNode): void {
 }
 
 function cliVersion(cli: AnyNode): string {
-  // A later spread or duplicate key could replace VERSION at runtime. Require
-  // ordinary static properties as in the CLI's embedded build metadata object.
+  // A spread or duplicate key can override VERSION.
   if (
     cli.type !== "ObjectExpression" ||
     cli.properties.some(
@@ -243,7 +239,7 @@ export function readFingerprint(version: string, candidate: SymbolReference) {
 
   moduleBindings.push(...moduleVariables.map((node) => node.id));
 
-  // The reader must use the built-in Array, not an identically named binding.
+  // Reject local bindings that shadow Array.
   if (
     identifiers(reader, ["reader", "messages", "first", "content", "block"]).includes("Array") ||
     moduleBindings.some((binding) =>
@@ -253,7 +249,6 @@ export function readFingerprint(version: string, candidate: SymbolReference) {
     blocked();
   }
 
-  // Only module-level declarations can supply this free variable.
   const saltDeclaration = one(
     moduleVariables.filter((node) => same(node.id, capture(hash, "salt"))),
     "fingerprint salt binding",

@@ -2,10 +2,7 @@ import type { Readable } from "node:stream";
 
 import { errorMessage } from "./settings.ts";
 
-/**
- * Calls onLine for each non-blank line. The stream is a boundary, so an error in a line goes to
- * onError instead of escaping the listener and crashing pi.
- */
+// Report malformed lines through onError. An exception in a stream listener would stop pi.
 export function readLines(
   stream: Readable,
   onLine: (line: string) => void,

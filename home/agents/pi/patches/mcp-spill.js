@@ -1,5 +1,4 @@
-// Spliced into pi's MCP HTTP transport by home/agents/default.nix. Pi cancels a JSON reply over
-// maxBytes; this saves the reply to a file and fails the call with the file's path instead.
+// home/agents/default.nix inserts this code into the MCP HTTP transport.
 const MCP_SPILL_MAX_BYTES = 2 * 1024 * 1024 * 1024;
 
 async function spillMcpBody(read, chunks, file) {
@@ -39,8 +38,7 @@ async function readBodyOrSpill(response, maxBytes, signal) {
   const reader = response.body.getReader();
   const cancel = () => reader.cancel().catch(() => {});
 
-  // Resolves to undefined at the end of the body. A cancelled reader also reports the end, so an
-  // aborted call has to throw here.
+  // A canceled reader also reports end of input. Check for cancellation first.
   const read = async () => {
     const { done, value } = await reader.read();
 

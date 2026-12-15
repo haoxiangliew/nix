@@ -15,7 +15,7 @@ const AuthStatus = Type.Object({
 
 export type ClaudeAuthStatus = Static<typeof AuthStatus>;
 
-// The CLI prints its status, then exits with 1 when logged out.
+// The CLI prints a status but exits with code 1 when logged out.
 const LoggedOutExit = Type.Object({ code: Type.Literal(1), stdout: Type.String() });
 
 function parseStatus(stdout: string): ClaudeAuthStatus {
@@ -24,7 +24,7 @@ function parseStatus(stdout: string): ClaudeAuthStatus {
   try {
     status = JSON.parse(stdout);
   } catch (cause) {
-    // The parser's message can quote the output, which holds the account's email.
+    // Parser errors may expose the account email.
     throw new Error("claude auth status printed invalid JSON", { cause });
   }
 
@@ -35,7 +35,6 @@ function parseStatus(stdout: string): ClaudeAuthStatus {
   return status;
 }
 
-// The status a failed run printed, if it says the CLI is logged out.
 function loggedOutStatus(error: Error): ClaudeAuthStatus | undefined {
   if (!Value.Check(LoggedOutExit, error)) {
     return undefined;
@@ -46,7 +45,6 @@ function loggedOutStatus(error: Error): ClaudeAuthStatus | undefined {
 
     return status.loggedIn ? undefined : status;
   } catch {
-    // Other output means another failure. The caller rethrows its error.
     return undefined;
   }
 }

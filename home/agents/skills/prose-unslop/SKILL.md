@@ -1,9 +1,9 @@
 ---
 name: prose-unslop
-description: make sure all comments and prose follow the unslop rules, are concise and use simple language
+description: Apply the unslop rules to all comments and prose. Use concise, plain language.
 disable-model-invocation: true
 ---
 
-make sure all comments and prose follow references/unslop.md, are concise and use simple language
+Follow references/unslop.md for all comments and prose. Use concise, plain language.
 
-remove any comment that isn't needed to understand the code it belongs to
+Keep only comments needed to understand the code.

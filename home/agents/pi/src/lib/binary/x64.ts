@@ -172,8 +172,7 @@ function copyInstruction(
   }
 }
 
-// Copies into plain JS objects and frees every WASM allocation. Returns undefined if any
-// instruction is unsupported.
+// Copy decoded values before freeing WebAssembly objects.
 export function decodeX64(
   bytes: Buffer,
   address: number,
@@ -294,8 +293,7 @@ function clearRegisters(registers: Map<Register, Value>, clobbered: readonly Reg
   }
 }
 
-// Rewrites a store through a register that holds a stack address as a stack slot. Call this before
-// the instruction overwrites the register.
+// Resolve the stack slot before the instruction overwrites the register.
 function storeMemory(
   operand: Operand | undefined,
   registers: ReadonlyMap<Register, Value>,
@@ -376,7 +374,7 @@ function resultValue(
   return undefined;
 }
 
-// Writes narrower than 32 bits set only that subregister. The upper bits stay unknown.
+// A write narrower than 32 bits leaves the upper bits unknown.
 function writeRegister(
   registers: Map<Register, Value>,
   destination: Operand | undefined,
@@ -415,7 +413,7 @@ function writeStack(stack: Map<string, number>, memory: Memory, value: Value | u
   }
 }
 
-// Tracks constants through straight-line code only. Unmodeled writes clear tracked values.
+// Only track straight-line code. Unknown writes invalidate earlier values.
 export function analyzeX64(instructions: readonly Instruction[]): Analysis {
   const registers = new Map<Register, Value>();
   const stack = new Map<string, number>();
@@ -450,7 +448,6 @@ export function analyzeX64(instructions: readonly Instruction[]): Analysis {
   return { calls, stores };
 }
 
-// Rejects a branch into the middle of a decoded instruction.
 export function requireBranchTargets(image: X64Elf, code: readonly Instruction[]): void {
   const addresses = new Set(code.map((instruction) => instruction.address));
   const start = code[0]!.address;
@@ -488,8 +485,7 @@ function successors(instruction: Instruction): number[] {
   return [instruction.next];
 }
 
-// Returns the code reachable from entry, in address order. A path ends at a return, a trap, or a
-// branch out of [entry, end).
+// Stop at returns, traps and branches outside [entry, end).
 export function reachableCode(image: X64Elf, entry: number, end: number): Instruction[] {
   const text = image.textContaining(entry);
   const textEnd = text.address + text.fileSize;

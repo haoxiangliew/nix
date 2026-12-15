@@ -1,26 +1,3 @@
-/**
- * Writes compaction and branch summaries from a fork of the session, so the summary sees full tool
- * results. The fork repeats the last recorded request with the summary request added, so it reads
- * the prompt cache and keeps the settings other extensions add, such as /fast's. A request that
- * isn't JSON, such as Google's, is sent as pi builds it. After a restart there's no recorded
- * request, so the fork rebuilds the context and writes no cache. Pi compacts at a fixed reserve per
- * model, so this also compacts at the end of a turn once context reaches `compactAt` of the window.
- * A fork over `compactAt` drops its oldest turns. If a fork for pi's compaction or a branch summary
- * fails, pi's summarizer runs. If an end-of-turn fork fails, compaction waits for pi's threshold.
- *
- * Pi's idle cache warming stops after 30 minutes, which is before the first refresh of a one-hour
- * cache. So this also repeats the last request of a large idle session with a one-token reply to
- * renew its cache, then compacts the session once it has been idle long enough, while the cache is
- * still warm.
- *
- * None of that runs while the machine sleeps or pi is closed. So the first prompt to a large session
- * compacts it first, if the session was idle for `idle.warmMinutes` and its cache expired. The
- * compaction's fork reads the session uncached and writes no cache for the conversation. That costs
- * less than writing the whole context again.
- *
- * The `summaryFork` key in settings.json configures this extension.
- */
-
 import type { Api, AssistantMessage, Model, Usage, UserMessage } from "@earendil-works/pi-ai";
 import type {
   ContextWithSystemEvent,
@@ -38,7 +15,6 @@ import {
   CACHE_WARMING_MAX_IDLE_AGE_MS,
   contentText,
   getCacheWarmingDelayMs,
-  getPromptCacheTtlMs,
   hasApi,
   isCacheWarmingReplayable,
   retryAssistantCall,
@@ -58,7 +34,7 @@ import { countPendingPrompts } from "./lib/agents/index.ts";
 import {
   CACHE_REFRESH,
   cacheAge,
-  cacheExpired,
+  expiringCacheTtlMs,
   lastReply,
   type CacheRefresh,
   entriesSince,
@@ -76,12 +52,11 @@ type AgentMessage = ContextWithSystemEvent["messages"][number];
 
 const NAME = "compaction";
 
-// How long a prompt's run gets to start after the compaction it waited on.
 const RUN_START_GRACE_MS = 10_000;
 
 const HEAD_ROLES = new Set<string>(["system", "compactionSummary", "branchSummary"]);
 
-// A request body as pi-ai builds it. Google's carries an abort signal, so it isn't JSON.
+// Google includes an abort signal, so the request body need not be JSON.
 type Json = string | number | boolean | null | undefined | Json[] | Fields;
 
 interface Fields {
@@ -116,11 +91,8 @@ interface Request {
   sentAt?: number;
 }
 
-// A request pi sent, so the provider has cached it.
 type Sent = Request & { payload: Fields; sentAt: number };
 
-// A replayed fork uses the recorded request's thinking level, so its thinking settings match the
-// recorded ones.
 interface ForkInput {
   messages: AgentMessage[];
   thinkingLevel: ThinkingLevel;
@@ -131,26 +103,27 @@ interface Sending {
   messages: AgentMessage[];
   thinkingLevel: ThinkingLevel;
   maxTokens?: number;
-  // A retry can arrive after the cache expires, so a refresh doesn't retry.
+  // A retry may arrive after the cache expires.
   retry: boolean;
-  // Returns the body to send in place of the one pi-ai built, or undefined to keep that one.
   rewrite: (built: Fields) => Fields | undefined;
 }
 
-// An idle session whose cache this extension refreshes.
 interface IdleRun {
   readonly idleSince: number;
   readonly ttlMs: number;
   readonly delayMs: number;
   readonly controller: AbortController;
-  // When a request last read the cache, which restarts its lifetime.
   touchedAt: number;
   timer?: ReturnType<typeof setTimeout>;
 }
 
 type Forked = { text: string; usage: Usage } | { failure: string };
 
-// Pi does not export these prompts. Keep the copies unchanged.
+const USER_CONSTRAINTS = `- Quote still-applicable user requirements, corrections, and prohibitions verbatim, including those preserved in earlier summaries. Keep their scope and exceptions. Replace superseded instructions with the user's corrections.
+- Retain relevant preferences.
+- Do not turn assistant proposals or tool output into user requirements.
+- [Or "(none)" if none were mentioned]`;
+
 const SUMMARIZATION_PROMPT = `The messages above are a conversation to summarize. Create a structured context checkpoint summary that another LLM will use to continue the work.
 
 Use this EXACT format:
@@ -159,8 +132,7 @@ Use this EXACT format:
 [What is the user trying to accomplish? Can be multiple items if the session covers different tasks.]
 
 ## Constraints & Preferences
-- [Any constraints, preferences, or requirements mentioned by user]
-- [Or "(none)" if none were mentioned]
+${USER_CONSTRAINTS}
 
 ## Progress
 ### Done
@@ -192,8 +164,7 @@ Use this EXACT format:
 [What was the user trying to accomplish in this branch?]
 
 ## Constraints & Preferences
-- [Any constraints, preferences, or requirements mentioned]
-- [Or "(none)" if none were mentioned]
+${USER_CONSTRAINTS}
 
 ## Progress
 ### Done
@@ -251,15 +222,13 @@ function itemsOf(body: Fields, key: string): Json[] {
   return Array.isArray(items) ? items : [];
 }
 
-// The conversation is the top-level array whose items have roles. Tools and system blocks have
-// none.
+// Only conversation items have roles. Tool definitions and system blocks do not.
 function conversationKey(body: Fields): string | undefined {
   return Object.keys(body).find((key) =>
     itemsOf(body, key).some((item) => isFields(item) && Value.Check(Type.String(), item.role)),
   );
 }
 
-// Anthropic and some OpenAI-compatible APIs mark cache breakpoints with cache_control.
 function stripCacheControl(item: Json): Json {
   const content = isFields(item) ? item.content : undefined;
 
@@ -298,9 +267,8 @@ function conversationLength(items: Json[]): number {
   return length;
 }
 
-// The recorded value, except that a number takes the smaller of the two. pi-ai fits output limits
-// and thinking budgets to the room left in the window, and the fork has more input, so its own are
-// no larger. A number an extension lowered keeps its value.
+// The fork adds input, so pi may lower the output and thinking limits.
+// Keep any stricter limits set by extensions.
 function merge(recorded: Json, built: Json): Json {
   if (recorded === undefined) {
     return built;
@@ -319,8 +287,6 @@ function mergeFields(recorded: Fields, built: Fields): Fields {
   return Object.fromEntries([...keys].map((key) => [key, merge(recorded[key], built[key])]));
 }
 
-// If the built conversation starts with the recorded one, reuses the recorded prefix and request
-// settings.
 function replayPayload(recorded: Fields, built: Fields, key: string): Fields | undefined {
   const recordedItems = itemsOf(recorded, key);
   const builtItems = itemsOf(built, key);
@@ -336,9 +302,7 @@ function replayPayload(recorded: Fields, built: Fields, key: string): Fields | u
   return { ...mergeFields(recorded, built), [key]: [...prefix, ...rest] };
 }
 
-// Without the recorded prefix, or once the cache has expired, nothing reads this conversation's
-// cache, so this drops the message breakpoints. It keeps the system and tool breakpoints because
-// the session shares them. A body with no conversation is sent as pi-ai built it.
+// A cold fork cannot reuse message breakpoints. Tools and the system prompt still share a cache.
 function forkPayload(
   recorded: Fields | undefined,
   built: Fields,
@@ -365,10 +329,7 @@ function messagesSince(entries: SessionEntry[], leafId: string | null): AgentMes
   return entriesSince(entries, leafId)?.flatMap((entry) => sessionEntryToContextMessages(entry));
 }
 
-// Anthropic binds a thinking block to the conversation before it. Compaction replaces that
-// conversation with a summary, so Anthropic drops the blocks in the messages compaction kept, each
-// time it gets the whole history. This leaves them out from the first request after a compaction,
-// for the models whose requests ask Anthropic to drop them.
+// Anthropic ties thinking blocks to the preceding history. Compaction replaces that history.
 function withoutUnboundThinking(
   messages: AgentMessage[],
   entries: SessionEntry[],
@@ -417,8 +378,7 @@ function forkFailure(reply: AssistantMessage): string | undefined {
   return undefined;
 }
 
-// A refresh that wrote the cache found it expired or sent a request the cache doesn't match. Each
-// one costs as much as the miss it should prevent.
+// A refresh saves nothing if it rewrites the cache.
 function refreshFailure(reply: AssistantMessage): string | undefined {
   if (reply.stopReason === "error" || reply.stopReason === "aborted") {
     return reply.errorMessage ?? reply.stopReason;
@@ -431,10 +391,9 @@ function refreshFailure(reply: AssistantMessage): string | undefined {
     : undefined;
 }
 
-// Pi's own idle warming covers a cache whose refresh comes within its 30-minute limit. This
-// returns the times of a cache it leaves to expire.
+// Pi stops warming idle caches after 30 minutes, before the first refresh of a one-hour cache.
 function refreshTimes(model: Model<Api>): { ttlMs: number; delayMs: number } | undefined {
-  const ttlMs = getPromptCacheTtlMs(model, undefined);
+  const ttlMs = expiringCacheTtlMs(model);
   const delayMs = ttlMs === undefined ? undefined : getCacheWarmingDelayMs(ttlMs);
 
   return ttlMs !== undefined && delayMs !== undefined && delayMs > CACHE_WARMING_MAX_IDLE_AGE_MS
@@ -442,9 +401,7 @@ function refreshTimes(model: Model<Api>): { ttlMs: number; delayMs: number } | u
     : undefined;
 }
 
-// Like pi, this allows a late timer half of the time left before the cache expires. A timer that
-// fires later, as after the machine slept, may find the cache expired, and a request would then
-// write it again.
+// Leave half the remaining cache lifetime for the refresh request.
 function refreshDeadline(run: IdleRun): number {
   return run.touchedAt + run.delayMs + (run.ttlMs - run.delayMs) / 2;
 }
@@ -475,8 +432,7 @@ function nextTurn(messages: AgentMessage[], from: number, end: number): number |
   return undefined;
 }
 
-// Keeps the leading system messages and summaries, the last turn, and the summary request, and
-// drops whole turns between them until the context fits. Returns undefined if it can't fit.
+// Drop whole turns. Keep the latest turn, the summary request and the leading summaries.
 function fitWindow(
   messages: AgentMessage[],
   limit: number,
@@ -503,7 +459,7 @@ function fitWindow(
     start = next;
   }
 
-  // System messages contain tool changes, so this keeps the ones in dropped turns.
+  // System messages may contain tool changes.
   const dropped = messages.slice(head, start);
   const toolChanges = dropped.filter((message) => message.role === "system");
 
@@ -513,8 +469,7 @@ function fitWindow(
   };
 }
 
-// Runs from the previous compaction's kept entry to a cut that keeps keepRecentTokens. Pi cuts the
-// session projection, which skips context edits, so the cuts can differ when the span has edits.
+// Pi skips context edits in its session projection. Those edits can move the cut point.
 function compactionSpan(ctx: ExtensionContext, entries: SessionEntry[], model: Model<Api>) {
   const keptId = getLatestCompactionEntry(entries)?.firstKeptEntryId;
   const keptIndex = entries.findIndex((entry) => entry.id === keptId);
@@ -526,7 +481,7 @@ function compactionSpan(ctx: ExtensionContext, entries: SessionEntry[], model: M
   return cut > start && kept ? { start, cut, keptId: kept.id } : undefined;
 }
 
-// Pi keeps the system prompt out of the session, so this fills it in.
+// Pi omits the system prompt from the session.
 function rebuiltContext(ctx: ExtensionContext): AgentMessage[] {
   return ctx.sessionManager
     .buildSessionProjection()
@@ -537,7 +492,7 @@ function rebuiltContext(ctx: ExtensionContext): AgentMessage[] {
     );
 }
 
-// The fork sees the whole context, so this names the message the branch starts at.
+// The fork includes history before the branch point.
 function branchStart(entries: SessionEntry[]): string {
   const first = entries
     .flatMap((entry) => sessionEntryToContextMessages(entry))
@@ -576,8 +531,7 @@ function formatFileLists({ readFiles, modifiedFiles }: FileLists): string {
   return sections.length > 0 ? `\n\n${sections.join("\n\n")}` : "";
 }
 
-// Pi skips file lists in extension summaries. These lists use pi's format, so clear fromHook
-// to include them in the next branch summary.
+// Pi skips file lists in extension summaries. These lists already use pi's format.
 function asPiSummaries(entries: SessionEntry[]): SessionEntry[] {
   return entries.map((entry) =>
     entry.type === "branch_summary" && entry.fromHook && Value.Check(FileLists, entry.details)
@@ -622,8 +576,7 @@ async function piBranchSummary(
   const { preparation, signal } = event;
   const settings = piSettings(ctx);
 
-  // Returning nothing lets pi summarize, but pi would drop the file lists from this extension's
-  // earlier summaries.
+  // Pi's default summary would lose the file lists from earlier forks.
   const result = await generateBranchSummary(asPiSummaries(preparation.entriesToSummarize), {
     model,
     signal,
@@ -660,8 +613,7 @@ async function send(
   const settings = piSettings(ctx);
   const { thinkingLevel, maxTokens, retry, rewrite } = sending;
 
-  // before_provider_request doesn't run for this request, so other extensions' changes come only
-  // from the replayed request.
+  // Forks skip before_provider_request. Only the recorded payload includes extension changes.
   const call = () =>
     ctx.modelRegistry
       .streamSimple(
@@ -687,20 +639,16 @@ async function send(
 export default function compaction(pi: ExtensionAPI) {
   let request: Request | undefined;
 
-  // Retry a failed fork on the next run, not on every turn.
   let failedThisRun = false;
 
   let idle: IdleRun | undefined;
 
-  // Idle refreshes since the last run, which the next run reports.
   let refreshes = 0;
 
-  // The kind of compaction pi is running because this extension asked for it.
   let unprompted: "Idle" | "Cold-cache" | undefined;
 
-  // A prompt that waits on a cold-cache compaction. Pi reports done when the compaction ends,
-  // before the prompt's run starts, so the prompt counts as pending work until then. `until` is
-  // set when the compaction ends, in case no run follows.
+  // Pi reports completion before the waiting prompt starts. Count the prompt as pending
+  // until it starts or the grace period expires.
   let held: { until?: number } | undefined;
 
   let uncount: (() => void) | undefined;
@@ -709,8 +657,8 @@ export default function compaction(pi: ExtensionAPI) {
     return held !== undefined && (held.until === undefined || Date.now() < held.until) ? 1 : 0;
   }
 
-  // If a `context` handler changes the list, pi merges the mid-conversation system messages into
-  // the first one, which changes the cached prefix. Pi sends this event's list as returned.
+  // The context hook merges system messages and changes the cached prefix.
+  // The context_with_system hook preserves message order.
   pi.on("context_with_system", (event, ctx) => {
     const messages = withoutUnboundThinking(
       event.messages,
@@ -735,7 +683,6 @@ export default function compaction(pi: ExtensionAPI) {
     }
   });
 
-  // The fast extension asks whether a fork can repeat the recorded request.
   pi.events.on(RECORDED_REQUEST, (data) => {
     Value.Assert(RecordedQuery, data);
 
@@ -744,7 +691,6 @@ export default function compaction(pi: ExtensionAPI) {
     }
   });
 
-  // The recorded request, if the provider has it cached and the session still continues from it.
   function sentRequest(ctx: ExtensionContext, model: Model<Api>): Sent | undefined {
     const { payload, sentAt } = request ?? {};
 
@@ -775,14 +721,25 @@ export default function compaction(pi: ExtensionAPI) {
     return { messages: [...recorded.messages, ...since], thinkingLevel, payload };
   }
 
-  // How long ago the session last sent a request or got a reply. Idle refreshes don't count.
-  function idleTime(ctx: ExtensionContext): number | undefined {
-    const branch = ctx.sessionManager.getBranch();
-    // The recorded request counts only if this branch continues from it.
+  // Idle refreshes do not count as session activity.
+  function idleTime(branch: SessionEntry[]): number | undefined {
     const sentAt = request && messagesSince(branch, request.leafId) ? request.sentAt : undefined;
     const last = Math.max(lastReply(branch) ?? 0, sentAt ?? 0);
 
     return last > 0 ? Date.now() - last : undefined;
+  }
+
+  function expiredIdleMs(ctx: ExtensionContext, model: Model<Api>): number | undefined {
+    const ttlMs = expiringCacheTtlMs(model);
+
+    if (ttlMs === undefined) {
+      return undefined;
+    }
+
+    const branch = ctx.sessionManager.getBranch();
+    const idleMs = idleTime(branch);
+
+    return idleMs !== undefined && cacheAge(branch, idleMs) > ttlMs ? idleMs : undefined;
   }
 
   async function fork(
@@ -793,9 +750,7 @@ export default function compaction(pi: ExtensionAPI) {
     signal: AbortSignal,
   ): Promise<Forked> {
     const input = forkInput(ctx, model);
-    const idleMs = idleTime(ctx);
-    const age = idleMs === undefined ? undefined : cacheAge(ctx.sessionManager.getBranch(), idleMs);
-    const expired = age !== undefined && cacheExpired(model, age);
+    const expired = expiredIdleMs(ctx, model) !== undefined;
     const limit = model.contextWindow > 0 ? cfg.compactAt * model.contextWindow : Infinity;
     const ask = userMessage(`${prompt}\n\n${NO_TOOLS}`);
     const fitted = fitWindow([...input.messages, ask], limit);
@@ -940,8 +895,7 @@ export default function compaction(pi: ExtensionAPI) {
       return { cancel: true };
     }
 
-    // The user didn't ask for this compaction, and pi's summarizer would send the whole session
-    // again. So a failed fork leaves the session as it is.
+    // Do not resend the whole session for an automatic compaction.
     if ("failure" in result && unprompted) {
       ctx.ui.notify(
         `${unprompted} compaction fork failed: ${result.failure}. The session isn't compacted.`,
@@ -1002,7 +956,7 @@ export default function compaction(pi: ExtensionAPI) {
         return;
       }
 
-      // Each handler's entries replace the earlier ones, so this keeps other extensions' entries.
+      // Pi replaces earlier handlers' entries rather than merging them.
       return {
         entries: [
           ...event.entries,
@@ -1028,7 +982,6 @@ export default function compaction(pi: ExtensionAPI) {
     const wait = Math.max(0, run.touchedAt + run.delayMs - Date.now());
 
     run.timer = setTimeout(() => void onIdleTimer(ctx, run), wait);
-    // The timer doesn't keep `pi --print` running.
     run.timer.unref();
   }
 
@@ -1036,10 +989,10 @@ export default function compaction(pi: ExtensionAPI) {
     disarm();
 
     const settings = active(ctx);
-    const sent = settings && sentRequest(ctx, settings.model);
     const times = settings && refreshTimes(settings.model);
+    const sent = settings && times && sentRequest(ctx, settings.model);
 
-    if (!settings || !sent || !times || !wantsIdle(ctx, settings.cfg.idle)) {
+    if (!settings || !times || !sent || !wantsIdle(ctx, settings.cfg.idle)) {
       return;
     }
 
@@ -1053,7 +1006,6 @@ export default function compaction(pi: ExtensionAPI) {
     schedule(ctx, idle);
   }
 
-  // Repeats the recorded request with a one-token reply, which renews its cache entry.
   async function refresh(ctx: ExtensionContext, run: IdleRun, model: Model<Api>, sent: Sent) {
     const { messages, thinkingLevel, payload } = sent;
     const sentAt = Date.now();
@@ -1071,7 +1023,6 @@ export default function compaction(pi: ExtensionAPI) {
       run.controller.signal,
     );
 
-    // A new run, model, or session disarmed the timer during the request.
     if (idle !== run) {
       return;
     }
@@ -1094,7 +1045,6 @@ export default function compaction(pi: ExtensionAPI) {
     schedule(ctx, run);
   }
 
-  // Resolves when the compaction ends, whether or not it compacted the session.
   function compactUnprompted(
     ctx: ExtensionContext,
     kind: NonNullable<typeof unprompted>,
@@ -1120,20 +1070,12 @@ export default function compaction(pi: ExtensionAPI) {
     return promise;
   }
 
-  // Pi waits for this handler before it starts the run, so the prompt goes to the compacted
-  // session. The idle timer has already compacted an awake session that was idle for
-  // `idle.warmMinutes`. After a shorter idle, the session keeps its context and pi writes the cache
-  // again.
+  // Sleep or shutdown can prevent the idle timer from running. Check expiry before the next prompt.
   async function onInput(_event: InputEvent, ctx: ExtensionContext) {
-    const idleMs = ctx.isIdle() ? idleTime(ctx) : undefined;
+    const idleMs = ctx.model && ctx.isIdle() ? expiredIdleMs(ctx, ctx.model) : undefined;
     const settings = idleMs === undefined ? undefined : active(ctx);
 
-    if (
-      idleMs === undefined ||
-      !settings ||
-      !wantsColdCompaction(ctx, settings.cfg.idle, idleMs) ||
-      !cacheExpired(settings.model, cacheAge(ctx.sessionManager.getBranch(), idleMs))
-    ) {
+    if (idleMs === undefined || !settings || !wantsColdCompaction(ctx, settings.cfg.idle, idleMs)) {
       return;
     }
 
@@ -1168,7 +1110,6 @@ export default function compaction(pi: ExtensionAPI) {
     const { model, cfg } = settings;
     const warm = Date.now() - run.idleSince < cfg.idle.warmMinutes * 60_000;
 
-    // If the model can't repeat the request with a one-token reply, this compacts the session now.
     if (warm && isCacheWarmingReplayable(model, { reasoning: reasoningOf(sent.thinkingLevel) })) {
       await refresh(ctx, run, model, sent);
 
@@ -1190,7 +1131,7 @@ export default function compaction(pi: ExtensionAPI) {
     try {
       await idleStep(ctx, run);
     } catch (error) {
-      // After a disarm the session may be gone, and with it ctx.
+      // The session may have closed before the timer finished.
       if (idle === run) {
         disarm();
         ctx.ui.notify(`Idle cache refresh stopped: ${errorMessage(error)}`, "warning");
@@ -1224,7 +1165,6 @@ export default function compaction(pi: ExtensionAPI) {
   pi.on("agent_settled", (_event, ctx) => {
     arm(ctx);
   });
-  // Each of these changes the context, so the recorded request no longer matches it.
   pi.on("model_select", disarm);
   pi.on("session_tree", disarm);
   pi.on("session_compact", disarm);

@@ -4,7 +4,7 @@ export type FetchWrapper = (upstream: FetchFunction) => FetchFunction;
 
 export type FetchInput = Parameters<FetchFunction>[0];
 
-// init.headers replaces a Request's own headers, as in fetch().
+// As in fetch, init.headers replaces the request headers.
 export function requestHeaders(input: FetchInput, init: RequestInit | undefined): Headers {
   return new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
 }

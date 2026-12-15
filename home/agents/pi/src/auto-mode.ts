@@ -1,9 +1,4 @@
-/**
- * Reviews pi-permission-system asks with a model. The reviewer trusts the user's messages and
- * ask_user_question answers, never the agent's tool calls or output. A one-word classifier decides
- * most asks, and a second stage assesses the rest. Errors and repeated denials fall back to the
- * permission dialog. The `autoMode` key in settings.json configures it.
- */
+// Only user messages and answers to ask_user_question can authorize an action.
 
 import type {
   Api,
@@ -40,18 +35,14 @@ const CHARS_PER_TOKEN = 3.5;
 
 const Config = Type.Object(
   {
-    // The first model with credentials reviews.
     models: Type.Array(Type.String({ pattern: "^[^/\\s]+/\\S+$" }), {
       minItems: 1,
       default: ["openai-codex/codex-auto-review", "openai/codex-auto-review"],
     }),
-    // The first stage runs without reasoning.
     reasoning: Type.Enum(["minimal", "low", "medium", "high", "xhigh", "max"], { default: "low" }),
     firstStage: Type.Boolean({ default: true }),
-    // Per model call, including its retries.
     timeoutMs: Type.Integer({ minimum: 1, default: 30_000 }),
     maxRetries: Type.Integer({ minimum: 0, default: 3 }),
-    // Doubles with each retry, up to maxRetryDelayMs.
     retryDelayMs: Type.Integer({ minimum: 0, default: 250 }),
     maxRetryDelayMs: Type.Integer({ minimum: 0, default: 2000 }),
     maxDenials: Type.Integer({ minimum: 1, default: 3 }),
@@ -66,11 +57,9 @@ const Config = Type.Object(
     ),
     investigation: Type.Object(
       {
-        // Per review. 0 turns it off.
         maxCommands: Type.Integer({ minimum: 0, default: 5 }),
-        // Per command.
         timeoutMs: Type.Integer({ minimum: 1, default: 10_000 }),
-        // Covers the whole second stage. Auto mode checks it before each model call.
+        // The second stage checks this deadline before each model call.
         totalTimeoutMs: Type.Integer({ minimum: 1, default: 60_000 }),
         outputTokens: Type.Integer({ minimum: 1, default: 2_000 }),
       },
@@ -178,20 +167,17 @@ const DECIDE_TOOL: Tool = {
   constrainedSampling: { type: "json_schema", strict: "prefer" },
 };
 
-// pi-permission-system asks the user for these permissions even if the reviewer allows them.
-// Of the external_directory asks, pi-permission-system.patch leaves only proven writes and edits
-// to the user.
+// These requests still need user approval after review. For external paths,
+// the local patch keeps this requirement for proven writes and edits.
 const CAPPED_GATES = new Set(["path", "path_read", "path_write", "external_directory_write"]);
 
-// The key for the main agent's denials. A subagent's key is its session id.
 const MAIN_AGENT = "";
 
-// pi-permission-system ends the reason with a period.
 function denyNote(nextStep: string): string {
   return `Auto mode denied this, not the user. If the reason names a safer step, take that step instead. Otherwise don't work around it. If you still need this exact action, ${nextStep} Otherwise carry on without it`;
 }
 
-// Asking in chat ends the turn, so herdr shows the session as done.
+// Herdr reports a question in chat as a completed turn.
 const ASK_NOTE = denyNote(
   `call ${ASK_TOOL} now, saying what it does and why, and retry it once if the user approves.`,
 );
@@ -200,7 +186,7 @@ const SUBAGENT_NOTE = denyNote(
   `stop and say so in your final answer, so the agent that started you can ask the user with ${ASK_TOOL}.`,
 );
 
-// The dialog opens even when the reviewer allows a capped ask, so asking first would prompt twice.
+// The permission dialog already asks about capped requests.
 const RETRY_NOTE = denyNote("retry it once unchanged, and the user will decide in a dialog.");
 
 const SUBAGENT_DENIAL = "auto-mode-subagent-denial";
@@ -248,8 +234,7 @@ function systemPrompt(config: Config, task: string): string {
   return `${POLICY}\n\n${trusted}\n\n${task}`;
 }
 
-// Device reads can run forever. checkPermission applies external_directory rules to any path,
-// so call it only for paths outside the project.
+// Device reads can block indefinitely. Apply external_directory rules only outside the project.
 function offLimits(path: string, query: PermissionQuery, cwd: string): boolean {
   const absolute = resolve(cwd, path);
   const outside = absolute !== cwd && !absolute.startsWith(`${cwd}/`);
@@ -261,9 +246,8 @@ function offLimits(path: string, query: PermissionQuery, cwd: string): boolean {
   return outside && query.checkPermission("external_directory", absolute).state !== "allow";
 }
 
-// The reviewer may run only what the agent may run without asking. There's no shell, so the
-// program gets each argument as written. Every argument, and the value in --option=value, must pass
-// the path rules.
+// Review commands run without a shell or extra permissions.
+// Check every argument, including the value in --option=value.
 function refusal(
   command: string,
   argv: string[],
@@ -326,7 +310,6 @@ async function run(
     return result(`Not run: ${refused}.`, true);
   }
 
-  // exec resolves with code 1 when the program can't start.
   const { stdout, stderr, code, killed } = await exec(program, args, {
     cwd: ctx.cwd,
     timeout: timeoutMs,
@@ -349,7 +332,7 @@ function clip(text: string, max: number): string {
   return text.length <= max ? text : `${text.slice(0, max)} [truncated]`;
 }
 
-// This reads the structured answers, so text the agent wrote can't pose as the user's answer.
+// Only structured answers count as user input.
 function answerText(details: ToolResultMessage["details"]): string {
   if (!Value.Check(Answers, details)) {
     throw new Error(`unexpected ${ASK_TOOL} result: ${clip(JSON.stringify(details), 200)}`);
@@ -383,7 +366,7 @@ function entryItems(entry: SessionEntry, config: Config): Item[] {
     return [{ id: entry.id, text: `user: ${text}` }];
   }
 
-  // Other tool results stay out because they could contain injected instructions.
+  // Exclude tool output to prevent injected instructions.
   if (message.role === "toolResult") {
     if (message.toolName !== ASK_TOOL || message.isError) {
       return [];
@@ -444,8 +427,7 @@ function advance(thread: Thread, items: Item[], budget: number): Step {
   return { thread: newThread(), items: recent(items, budget / 2) };
 }
 
-// The window keeps its first item until it outgrows the budget, so second-stage requests share a
-// prefix the provider can cache.
+// Keep a stable prefix for the prompt cache until the window exceeds its budget.
 function reviewWindow(items: Item[], start: string | undefined, budget: number): Item[] {
   const index = items.findIndex((item) => item.id === start);
   const window = index === -1 ? items : items.slice(index);
@@ -453,7 +435,7 @@ function reviewWindow(items: Item[], start: string | undefined, budget: number):
   return size(window) <= budget ? window : recent(items, budget / 2);
 }
 
-// A subagent's tool call is absent from the parent's branch.
+// The parent branch omits subagent tool calls.
 function plannedAction(
   { payload, toolCallId }: PromptPermissionDetails,
   branch: SessionEntry[],
@@ -504,7 +486,7 @@ function replyText(reply: AssistantMessage): string {
   return contentText(reply.content, "").trim();
 }
 
-// A model that answers in text instead of calling decide may still give the JSON object.
+// Some models return the decision as JSON instead of calling decide.
 function parseAssessment(decide: ToolCall | undefined, text: string): Review {
   const start = text.indexOf("{");
 
@@ -542,8 +524,6 @@ function gateOf(details: PromptPermissionDetails): string | undefined {
   return details.accessIntent?.surface ?? details.surface ?? undefined;
 }
 
-// Names the kind of ask that pi-permission-system leaves to the user, which includes an ask with
-// no surface. Returns undefined for an ask the reviewer can allow.
 function cappedAsks(details: PromptPermissionDetails): string | undefined {
   const gate = gateOf(details);
 
@@ -566,7 +546,7 @@ function askKey(details: PromptPermissionDetails): string {
   return JSON.stringify([gateOf(details), toolName, value]);
 }
 
-// Tell the parent directly because it may relay the subagent's request without asking the user.
+// The parent may relay a denied request without asking the user.
 function subagentDenialMessage(
   { requester, toolName, value }: PromptRequestFacts,
   reason: string,
@@ -584,7 +564,7 @@ function denialNote(capped: boolean, subagent: boolean): string {
   return subagent ? SUBAGENT_NOTE : ASK_NOTE;
 }
 
-// The permission dialog has no room for a reason, so a notification shows it.
+// The dialog has no space for the reason.
 function verdictNotice(
   { verdict, reason = "" }: Decision,
   details: PromptPermissionDetails,
@@ -600,7 +580,6 @@ function verdictNotice(
     : `allowed this, but pi-permission-system leaves ${capped} to you. ${reason}`.trim();
 }
 
-// Unknown model ids use the settings of an available model from the same provider.
 function usableModel(ctx: ExtensionContext, ref: string): Model<Api> | undefined {
   const [provider = "", ...rest] = ref.split("/");
   const id = rest.join("/");
@@ -650,10 +629,10 @@ async function complete(
     maxAgentDelayMs: cfg.maxRetryDelayMs,
   };
 
-  // A timeout during a retry drops the error that caused the retry, so lastError keeps it.
+  // A retry timeout can hide the original error.
   let lastError: string | undefined;
 
-  // The timeout covers every attempt and the waits between them.
+  // Include retry delays in the deadline.
   const reply = await retryAssistantCall(
     () => ctx.modelRegistry.streamSimple(model, context, request).result(),
     retry,
@@ -685,13 +664,13 @@ export default function (pi: ExtensionAPI) {
   let reviewStart: string | undefined;
   const denials = new Map<string, number>();
   const deniedCappedAsks = new Set<string>();
-  // Maps request ids to tool call ids. One tool call can raise several asks.
+  // One tool call can raise several permission requests.
   const askCalls = new Map<string, string>();
   const userApprovedCalls = new Set<string>();
   let queue: Promise<unknown> = Promise.resolve();
 
-  // Over the openai-codex websocket, pi-ai sends only new messages when the rest of the request
-  // matches the thread's last one. Other providers resend the thread and hit the prompt cache.
+  // Codex sends only new messages over the existing WebSocket when the prefix matches.
+  // Other providers reuse the prompt cache.
   async function firstStage(
     ctx: ExtensionContext,
     cfg: Config,
@@ -723,13 +702,13 @@ export default function (pi: ExtensionAPI) {
 
       return /^allow\b/i.test(replyText(reply));
     } catch (error) {
-      // The thread now ends on an unanswered message, so the next review starts a new one.
+      // An unanswered message prevents thread reuse.
       thread = newThread();
       throw error;
     }
   }
 
-  // Uses its own session key, so its reasoning level doesn't break the first stage's thread.
+  // A separate session key keeps the reasoning level out of the first stage's thread.
   async function secondStage(
     ctx: ExtensionContext,
     cfg: Config,
@@ -757,7 +736,7 @@ export default function (pi: ExtensionAPI) {
     const deadline = Date.now() + totalTimeoutMs;
     let runs = 0;
 
-    // Commands over the limit don't run, and the reviewer gets one more reply to decide.
+    // Reserve one final reply for the decision.
     for (let turn = 0; turn < maxCommands + 2; turn += 1) {
       if (Date.now() > deadline) {
         throw new Error(`the review took longer than ${totalTimeoutMs} ms`);
@@ -792,7 +771,6 @@ export default function (pi: ExtensionAPI) {
   ): Promise<Decision> {
     const branch = ctx.sessionManager.getBranch();
 
-    // Keep numbering stable across incremental reviews.
     const items = branch
       .flatMap((entry) => entryItems(entry, cfg))
       .map((item, index) => ({ ...item, text: `[${index + 1}] ${item.text}` }));
@@ -809,7 +787,6 @@ export default function (pi: ExtensionAPI) {
     return { stage: 2, ...(await secondStage(ctx, cfg, model, items, action, hooks)) };
   }
 
-  // Returns the requester's denials in a row, counting this decision.
   function countDenials(details: PromptPermissionDetails, decision: Decision): number {
     const requester = details.payload.request.requester.sessionId ?? MAIN_AGENT;
 
@@ -908,7 +885,6 @@ export default function (pi: ExtensionAPI) {
         durationMs: Date.now() - started,
       });
 
-      // This runs after the review, so an allow resets the count without a user message.
       if (denied > cfg.maxDenials) {
         return skip(
           `${denied} denials in a row`,
@@ -936,7 +912,6 @@ export default function (pi: ExtensionAPI) {
     }
   }
 
-  // Skips review when the user approved this tool call in a dialog or will decide this retry there.
   function skipReview(
     details: PromptPermissionDetails,
     key: string | undefined,
@@ -1017,8 +992,7 @@ export default function (pi: ExtensionAPI) {
     config = loadOrReport(ctx, "Auto mode", "autoMode", Config);
   });
 
-  // A user message can authorize what the reviewer denied. before_agent_start misses a message
-  // sent while the agent works, so this listens for input.
+  // before_agent_start misses messages sent during a run. New input can authorize a retry.
   pi.on("input", async (event) => {
     if (event.source !== "extension") {
       denials.clear();
@@ -1031,7 +1005,7 @@ export default function (pi: ExtensionAPI) {
     context = undefined;
   });
 
-  // The dialog shows the whole tool call, so approving one ask approves the call.
+  // The dialog shows the whole call, so one approval covers all its requests.
   pi.events.on("permissions:decision", (data) => {
     if (!Value.Check(DecisionEvent, data)) {
       return;
@@ -1046,8 +1020,7 @@ export default function (pi: ExtensionAPI) {
     }
   });
 
-  // pi-permission-system can emit this more than once per session. Reviews run one at a time
-  // because they share a thread.
+  // Reviews share a thread and must run in sequence. The ready event can repeat.
   pi.events.on("permissions:ready", (data) => {
     if (dispose !== undefined || !Value.Check(ReadyEvent, data)) {
       return;

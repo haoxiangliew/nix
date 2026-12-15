@@ -1,4 +1,4 @@
-// pi sets PI_OFFLINE for --offline too.
+// Pi sets PI_OFFLINE for --offline.
 export function offline(): boolean {
   const flag = process.env.PI_OFFLINE?.toLowerCase();
 

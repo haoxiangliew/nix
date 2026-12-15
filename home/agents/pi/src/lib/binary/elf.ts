@@ -95,7 +95,18 @@ export class X64Elf {
     return { offset, count, names: bytes.subarray(start, start + length) };
   }
 
-  section(sectionName: string): Buffer {
+  // A single ELF section can span several load segments.
+  fileSection(sectionName: string): Buffer {
+    const selected = this.sectionHeader(sectionName);
+    requireSupported(this.bytes.readUInt32LE(selected + 4) === 1);
+    const offset = readAddress(this.bytes, selected + 24);
+    const size = readAddress(this.bytes, selected + 32);
+    requireRange(this.bytes, offset, size);
+
+    return this.bytes.subarray(offset, offset + size);
+  }
+
+  private sectionHeader(sectionName: string): number {
     const { offset, count, names } = this.sectionTable();
     const matches: number[] = [];
 
@@ -111,14 +122,8 @@ export class X64Elf {
     }
 
     requireSupported(matches.length === 1);
-    const selected = matches[0]!;
-    requireSupported(this.bytes.readUInt32LE(selected + 4) === 1);
-    const start = readAddress(this.bytes, selected + 24);
-    const size = readAddress(this.bytes, selected + 32);
-    const contents = this.slice(readAddress(this.bytes, selected + 16), size);
-    requireSupported(contents.byteOffset - this.bytes.byteOffset === start);
 
-    return contents;
+    return matches[0]!;
   }
 
   contains(address: number, size = 1): boolean {

@@ -1,8 +1,4 @@
-/**
- * Looks up the subscription plan of an OAuth login, such as `pro 200` or `ultra`. The OpenAI plan
- * is a claim in the access token. The Anthropic plan comes from `claude auth status`, so it is the
- * plan of the Claude CLI's login.
- */
+// Anthropic reports the CLI account's plan, which may differ from pi's.
 
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
@@ -13,7 +9,6 @@ import { errorMessage } from "../core/index.ts";
 import { readClaudeAuthStatus } from "./claude-auth.ts";
 import { chatgptClaim } from "./openai-token.ts";
 
-// Other plans, such as `plus` and `business`, show as they are.
 const CHATGPT_PLANS = new Map([
   ["prolite", "pro 100"],
   ["pro", "pro 200"],
@@ -38,17 +33,16 @@ function chatgptPlanLabel(plan: string): string {
 
 const ChatgptPlan = Type.Object({ chatgpt_plan_type: Type.String({ minLength: 1 }) });
 
-// `claude auth status` gives Max plans a tier of `max_5x`, `max_20x`, or `max_other`.
 const MaxTier = Type.Object({ planTier: Type.String() });
 
-// Max 20x became Ultra but kept its tier name. `max_other` stays `max`.
+// Max 20x kept its tier name after the rename to Ultra.
 const CLAUDE_MAX_TIERS = new Map([
   ["max_5x", "max"],
   ["max_20x", "ultra"],
 ]);
 
 async function readChatgptPlan(ctx: ExtensionContext): Promise<string> {
-  // Unlike getApiKeyForProvider, this throws when the token refresh fails.
+  // Unlike getApiKeyForProvider, this reports token refresh failures.
   const token = (await ctx.modelRegistry.getProviderAuth("openai-codex"))?.auth.apiKey;
 
   if (token === undefined) {
@@ -97,22 +91,16 @@ const readers = new Map<string, PlanReader>([
 ]);
 
 export interface PlanTracker {
-  /** Call when the session ends. Lookups that finish later don't warn or redraw. */
+  // Ignore late results after session shutdown.
   dispose(): void;
-  /** Looks up the current model's plan again, unless a lookup is running. */
   load(ctx: ExtensionContext): void;
-  /** The plan's label, or undefined while unknown. */
   label(provider: string): string | undefined;
 }
 
-/**
- * Looks plans up in the background and calls `onChange` when a lookup ends. A failed lookup shows a
- * warning.
- */
 export function trackPlans(onChange: () => void): PlanTracker {
   const labels = new Map<string, string>();
   const loading = new Set<string>();
-  // A session's `ctx` throws after the session ends.
+  // Using ctx after session shutdown throws.
   let disposed = false;
 
   const load = (ctx: ExtensionContext) => {

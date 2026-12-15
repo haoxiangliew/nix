@@ -28,11 +28,9 @@ interface Refresh {
   result: Promise<Catalog>;
 }
 
-// Sessions in one process, such as subagents', share a refresh.
+// Subagents share the process and its pending refresh.
 let latest: Refresh | undefined;
 
-// True when the CLI switched logins during this catalog's refresh and the new login's refresh has
-// started.
 function superseded(catalog: Catalog): boolean {
   return latest !== undefined && latest.scope !== catalog.scope;
 }
@@ -57,7 +55,7 @@ function sharedRefresh(scope: string, load: () => Promise<Catalog>): Promise<Cat
   const refresh: Refresh = { scope, startedAt: Date.now(), failed: false, result: load() };
   latest = refresh;
 
-  // Starts the retry delay. Callers get the error from `result`.
+  // Callers receive the error through `result`.
   refresh.result.catch(() => {
     refresh.failed = true;
   });
@@ -104,21 +102,12 @@ async function download(
 }
 
 export interface CatalogUpdates {
-  /**
-   * Shows an error reading the saved catalog, drops the catalog unless Anthropic uses OAuth, and
-   * shows the model's badge.
-   */
   start(ctx: ExtensionContext): void;
-  /**
-   * Fetches the catalog with `model`'s OAuth token, unless pi fetched it in the last hour or is
-   * offline. Shows the first failure.
-   */
   refresh(ctx: ExtensionContext, model: Model<Api>, identity: ClaudeIdentity): Promise<void>;
-  /** Shows the selected model's badge, such as CVP access, in the `cvp` status. */
   showBadge(ctx: ExtensionContext): void;
 }
 
-// pi keeps a selected model that's no longer listed, so the next request with it fails.
+// Pi retains the selected model even after it leaves the catalog.
 function checkSelected(ctx: ExtensionContext): void {
   const selected = ctx.model;
 
@@ -142,16 +131,11 @@ function readStartupCatalog(): StartupCatalog {
   try {
     return { catalog: readSavedCatalog() };
   } catch (cause) {
-    // Extension load can't show the error, so start() does. A refresh replaces the file.
+    // Only start() can display errors found during extension load.
     return { readError: errorMessage(cause) };
   }
 }
 
-/**
- * Adds the models in the account's Claude Code catalog to pi's Anthropic models, and adds the
- * catalog's badges to their names. It starts from the saved catalog, which may belong to another
- * login until the first refresh.
- */
 export function catalogUpdates(pi: ExtensionAPI): CatalogUpdates {
   let { catalog, readError } = readStartupCatalog();
   let registered = false;
@@ -192,8 +176,6 @@ export function catalogUpdates(pi: ExtensionAPI): CatalogUpdates {
       readError = undefined;
     }
 
-    // The catalog belongs to an OAuth login, so pi drops it when Anthropic uses an API key or has
-    // no login.
     if (catalog !== undefined && !usesOAuth(ctx.modelRegistry)) {
       register(undefined);
     }
@@ -201,7 +183,7 @@ export function catalogUpdates(pi: ExtensionAPI): CatalogUpdates {
     showBadge(ctx);
   };
 
-  // Drops another login's catalog before fetching, so a failed fetch doesn't keep it.
+  // Clear the previous account before a fetch can fail.
   const load = (registry: Registry, model: Model<Api>, identity: ClaudeIdentity) => {
     const scope = catalogScope(identity);
 
@@ -229,7 +211,6 @@ export function catalogUpdates(pi: ExtensionAPI): CatalogUpdates {
         register(next);
       }
     } catch (cause) {
-      // Fetching the catalog is optional, so a failure leaves the models as they are.
       if (!warned) {
         warned = true;
         ctx.ui.notify(

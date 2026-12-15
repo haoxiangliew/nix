@@ -7,10 +7,6 @@ const AUTH_CLAIM = "https://api.openai.com/auth";
 
 const Claims = Type.Object({ [AUTH_CLAIM]: Type.Object({}) });
 
-/**
- * Returns the ChatGPT claim in an openai-codex access token. `schema` lists the fields the caller
- * needs. When the claim doesn't match it, the error names `missing`.
- */
 export function chatgptClaim<S extends TSchema>(
   token: string,
   schema: S,
@@ -27,7 +23,7 @@ export function chatgptClaim<S extends TSchema>(
   try {
     claims = JSON.parse(Buffer.from(payload, "base64url").toString());
   } catch (cause) {
-    // The parser's message can quote the payload, which holds account details.
+    // Parser errors may expose account details.
     throw new Error("The openai-codex access token has an unreadable payload", { cause });
   }
 

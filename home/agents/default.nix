@@ -2,7 +2,6 @@
   pkgs,
   lib,
   config,
-  # osConfig,
   inputs,
   ...
 }:
@@ -14,7 +13,7 @@ let
       map (p: lib.nameValuePair name (path p)) (lib.filter (p: lib.getName p == name) packages)
     );
 
-  # claude and codex's pathIsDirectory check fails for other platforms, so they get text
+  # Home Manager cannot check cross-platform skill directories with pathIsDirectory.
   skills = lib.mkMerge [
     (pkgsOf config.home.packages "herdr" (p: "${p.src}/skills/herdr"))
     sharedSkills
@@ -47,7 +46,7 @@ let
   integrations =
     pkgsOf config.home.packages "herdr" lib.id // pkgsOf config.home.packages "rex" lib.id;
 
-  # nix-darwin's set-environment replaces the PATH Rex sets
+  # nix-darwin replaces the PATH set by Rex.
   rex = pkgs.writeShellScriptBin "rex" ''
     exec "''${REX_BIN_DIR:-$HOME/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS}/rex" "$@"
   '';
@@ -60,7 +59,7 @@ let
     '';
   };
 
-  # bun.lock has trailing commas, which builtins.fromJSON rejects
+  # builtins.fromJSON rejects trailing commas in bun.lock.
   bunLock = builtins.fromJSON (
     lib.concatMapStrings (part: if builtins.isList part then builtins.head part else part) (
       builtins.split ",([[:space:]]*[]}])" (builtins.readFile ./pi/bun.lock)
@@ -115,7 +114,7 @@ let
       ) closure
     );
 
-  # Keep real paths together so imports still find node_modules after following HM symlinks.
+  # Keep node_modules reachable after Home Manager resolves symlinks.
   piExtensions = pkgs.runCommand "pi-extensions" { } ''
     mkdir -p "$out"
     ${lib.concatMapAttrsStringSep "\n" (name: source: ''
@@ -124,7 +123,7 @@ let
     '') config.programs.pi-coding-agent.extensions}
   '';
 
-  # process.execPath is the compiled pi binary, so bun runs the package's scripts
+  # process.execPath points to pi, not Bun.
   backgroundTasks = pkgs.runCommand "pi-better-background-tasks" { } ''
     cp -r ${npmPackage "pi-better-background-tasks"} $out
     chmod -R u+w $out
@@ -161,9 +160,8 @@ let
     } $out/node_modules
   '';
 
-  # Saves an MCP HTTP reply over pi's 16 MiB limit to a file instead of cancelling it
   piPackage = pkgs.llm-agents.pi.overrideAttrs (old: {
-    # The compiled binary embeds pi-mcp from node_modules, which exists only after npm install.
+    # Patch pi-mcp after npm install and before pi embeds it.
     preInstall = ''
       transport=$(grep -rlF 'MCP JSON response exceeds' node_modules/@earendil-works/pi-mcp/dist --include='*.js')
       substituteInPlace "$transport" \
@@ -178,8 +176,7 @@ let
     + (old.preInstall or "");
   });
 
-  # Home Manager's merge replaces a fixed path in place. A store path changes with the package, and
-  # the old one would stay in settings.json after a failed activation.
+  # Use a stable path so failed activations cannot leave stale store paths in settings.json.
   piLocalPackages = {
     "pi-subagents" = subagents;
     "pi-better-background-tasks" = backgroundTasks;
@@ -187,20 +184,18 @@ let
     "prompt-sections.ts" = ./pi/src/prompt-sections.ts;
   };
 
-  # pi resolves a relative path from settings.json.
+  # Pi resolves relative paths against settings.json.
   piLocal = lib.mapAttrs (name: _: "packages/${name}") piLocalPackages;
 
-  # Each generation links this list, so the next one can tell which packages left it.
   piDeclaredPackages = pkgs.writeText "pi-declared-packages.json" (
     builtins.toJSON config.programs.pi-coding-agent.settings.packages
   );
 
   piDeclaredPackagesFile = "${config.programs.pi-coding-agent.configDir}/declared-packages.json";
 
-  # Home Manager's merge keeps every package settings.json lists, in its order. This runs after it
-  # and puts the declared packages last, in their declared order, so prompt-sections.ts stays last.
-  # It drops the packages the last generation declared and this one doesn't. $2 is the last
-  # generation, or empty on the first activation.
+  # Home Manager preserves old entries. Remove packages dropped since the previous generation.
+  # Append declared packages in order so prompt-sections.ts runs last.
+  # $2 is empty on first activation.
   orderPiPackages = pkgs.writeShellScript "order-pi-packages" ''
     set -euo pipefail
 
@@ -227,7 +222,7 @@ let
     trap - EXIT
   '';
 
-  talkPrompt = "Help the user without changing any files. You can read files and run commands, but don't run commands that create, edit, or delete files. Suggest changes instead of making them.";
+  talkPrompt = "Suggest changes without making them. Read files and run only commands that do not create, edit or delete files.";
 
   integrationAgents = {
     claude-code = {
@@ -244,7 +239,6 @@ let
     };
   };
 
-  # hasCask = name: lib.any (cask: cask.name == name) (osConfig.homebrew.casks or [ ]);
 in
 
 {
@@ -257,7 +251,7 @@ in
             lib.mkOption {
               type = lib.types.nullOr lib.types.package;
               default = null;
-              description = "${name} package whose agent integration Home Manager installs during activation.";
+              description = "Package that supplies the ${name} integration at activation.";
             }
           );
         }
@@ -267,17 +261,17 @@ in
           skills = lib.mkOption {
             type = lib.types.attrsOf lib.types.path;
             default = { };
-            description = "Skill directories linked into the pi agent skills directory.";
+            description = "Skill directories to link into pi's skills directory.";
           };
           extensions = lib.mkOption {
             type = lib.types.attrsOf lib.types.path;
             default = { };
-            description = "Extension files or directories linked into the pi agent extensions directory.";
+            description = "Files and directories to link into pi's extensions directory.";
           };
           themes = lib.mkOption {
             type = lib.types.attrsOf lib.types.path;
             default = { };
-            description = "Theme JSON files linked into the pi agent themes directory, keyed by theme name.";
+            description = "JSON files to link into pi's themes directory, keyed by theme name.";
           };
         };
       };
@@ -296,7 +290,7 @@ in
         packages = lib.optional pkgs.stdenv.hostPlatform.isDarwin rex;
       }
       {
-        # Let the server defer upgrades until active background tasks finish.
+        # Defer upgrades until background tasks finish.
         activation.upgradePiBetterServer =
           let
             agentDir = config.programs.pi-coding-agent.configDir;
@@ -363,9 +357,8 @@ in
                   }
                 );
             authorizerChain = [ "auto-mode" ];
-            # tier 3: the reviewer checks everything else
+            # The reviewer handles requests outside these rules.
             permission = {
-              # tier 1: read-only tools
               read = "allow";
               grep = "allow";
               find = "allow";
@@ -387,11 +380,10 @@ in
               web_enable = "allow";
               skill = "allow";
 
-              # tier 2: writes inside the project
               edit = "allow";
               write = "allow";
 
-              # tier 1: read-only commands, so no interpreters or package scripts
+              # Exclude interpreters and package scripts from read-only commands.
               bash = {
                 "git status*" = "allow";
                 "git diff*" = "allow";
@@ -421,7 +413,7 @@ in
               };
               external_directory_read."*" = "allow";
 
-              # the patch checks only a written path's write rules, so keep read rules no stricter
+              # The patch checks only write rules for written paths. Read rules must be no stricter.
               path = {
                 "*" = "allow";
                 "*.env" = "ask";
@@ -441,7 +433,7 @@ in
           };
       }
       {
-        # pi-subagents can't resume a subagent that ends its turn to wait for a background task
+        # pi-subagents cannot resume an agent that ends its turn to wait for a background task.
         file."${config.programs.pi-coding-agent.configDir}/subagents.json".source =
           (pkgs.formats.json { }).generate "subagents.json"
             {
@@ -476,7 +468,7 @@ in
             local output status=0
             output=$(run ${lib.getExe integrations.rex} --autostart=false config reload 2>&1) || status=$?
 
-            # other connection failures exit 4 too
+            # Exit code 4 also covers other connection failures.
             if [[ $status -eq 4 &&
               $output == "Error: no Rex server is running at "*", and autostart is disabled" &&
               $output != *$'\n'* ]]; then
@@ -523,7 +515,7 @@ in
     xdg.configFile."rex/worktree.json" = lib.mkIf (integrations ? rex) {
       source = (pkgs.formats.json { }).generate "rex-worktree.json" {
         directory = "~/Developer/.rex/worktrees";
-        # the Rex server's PATH has only the system's git
+        # Rex's PATH includes only the system Git.
         git = lib.getExe config.programs.git.package;
       };
     };
@@ -622,7 +614,7 @@ in
           theme = "light/dracula-pro";
           terminal.showTerminalProgress = true;
           showHardwareCursor = true;
-          # pi's update check runs `npm view`, which bun calls `bun info`
+          # Pi runs `npm view`. Bun calls it `bun info`.
           npmCommand = [
             (lib.getExe (
               pkgs.writeShellScriptBin "bun" ''
@@ -649,7 +641,7 @@ in
           talk.prompt = talkPrompt;
           mcpAncestors.roots = [ "~/Developer" ];
           rewind.silentCheckpoints = true;
-          # hides the Rex skill that Codex's integration adds to ~/.agents/skills
+          # Codex also installs the Rex skill in ~/.agents/skills.
           skills = [ "-${config.home.homeDirectory}/.agents/skills/rex" ];
           packages = [
             "npm:pi-web-access"
@@ -716,7 +708,7 @@ in
           "node_modules" = nodeModules {
             packages = lib.attrNames (lib.importJSON ./pi/package.json).dependencies;
             overrides."@gotgenes/pi-subagents" = subagents;
-            # Extensions import only these packages' service getters, which load no dependencies.
+            # The service getters need no other dependencies.
             shallow = [
               "@gotgenes/pi-permission-system"
               "@gotgenes/pi-subagents"

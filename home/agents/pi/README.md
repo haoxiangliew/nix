@@ -1,10 +1,14 @@
 # pi extensions
 
-Extensions, patches, and a theme for [pi](https://pi.dev). `home/agents/default.nix` installs them into `~/.pi/agent`. `src/lib/` holds code the extensions share.
+`home/agents/default.nix` installs these [pi](https://pi.dev) extensions, patches and theme in `~/.pi/agent`.
 
 ## Configure
 
-Extensions read their settings from `~/.pi/agent/settings.json`. Set them in `programs.pi-coding-agent.settings` in `home/agents/default.nix`, then run `/reload`. Missing keys use the defaults below. An unknown key or invalid value turns the extension off and shows an error. Activation doesn't delete old keys, so remove renamed keys by hand. It keeps packages you add with `pi install`, before the listed ones, and removes a package once it leaves the list.
+Set `programs.pi-coding-agent.settings` in `home/agents/default.nix`. Apply the configuration, then run `/reload`.
+
+Pi reads `~/.pi/agent/settings.json`. Omitted keys use the defaults below. Unknown keys and invalid values disable the affected extension. Remove obsolete keys by hand.
+
+Activation keeps packages added with `pi install` ahead of the Nix list. Removing a package from the list uninstalls it.
 
 ## ChatGPT plan
 
@@ -12,41 +16,38 @@ Run `/login openai-codex`, then select `openai-codex/gpt-6.2-sol` in `/model`.
 
 ## Patches
 
-The patches in `patches/` change other packages. The build fails if a patch stops applying after an update.
+The build fails if an update breaks a patch in `patches/`.
 
 - `pi-review.patch` changes [pi-review](https://github.com/earendil-works/pi-review):
   - `/end-review` keeps the editor open and shows its progress. Esc cancels.
-  - `/review custom <prompt>`, or "Review with a custom prompt", reviews what you describe.
+  - `/review custom <prompt>` reviews the change you describe.
   - `$name` in a custom prompt, custom instructions, or `--extra` loads that skill.
   - `super-review.ts` can add reviewers to `/review`.
 - `pi-subagents.patch` changes [pi-subagents](https://www.npmjs.com/package/@gotgenes/pi-subagents):
   - Explore runs on the newest Haiku.
   - A fuzzy model name, such as `sonnet`, picks the newest match.
 - `pi-permission-system.patch` lets `auto-mode.ts` allow requests outside the project.
-- `mcp-spill.js` saves an MCP reply too large for pi to a file. The call fails with the file's path.
+- `mcp-spill.js` saves oversized MCP replies to disk and reports the path in the error.
 
 ## Extensions
 
 ### `anthropic/`
 
-Sends pi's Anthropic OAuth requests the way the installed `claude --print` sends them, with the same headers, system prompt, and body signature. This covers agent turns, compaction, cache warming, and extension calls such as `/btw`. Works only on macOS ARM64 and Linux x86-64.
+Requires Claude Code on macOS ARM64 or Linux x86-64. Run `/reload` after updating pi or `claude`, or after switching accounts.
 
-- It blocks a request it can't send that way.
-- On non-Enterprise plans, it blocks further requests once a response uses usage credits.
-- It adds the models in the account's Claude Code model catalog. Accounts in the Cyber Verification Program get Claude Mythos.
-- A model with a catalog badge, such as `CVP: Defense Access`, shows the badge after its name in `/model` and in the statusline.
+Pi matches the headers, system prompt and body signature of the installed `claude --print` for all Anthropic OAuth requests. It blocks requests it cannot match. On non-Enterprise plans, pi stops sending requests once a reply consumes usage credits.
 
-The catalog is saved in `~/.pi/agent/extensions/anthropic-billing/model-catalog.json`. pi refreshes it at most once an hour, and not with `--offline`. While the catalog adds or renames a model, pi's Anthropic models skip pi.dev's catalog updates.
+Pi reads the account's Claude Code catalog, including Claude Mythos for Cyber Verification Program accounts. Catalog badges appear in `/model` and the status line. While the catalog adds or renames models, pi skips Anthropic updates from pi.dev.
 
-Run `/reload` after updating `claude` or pi, or after switching accounts. No settings.
+Pi caches the catalog in `~/.pi/agent/extensions/anthropic-billing/model-catalog.json`. It refreshes at most once an hour. `--offline` skips refreshes.
 
 ### `attention.ts`
 
-Notifies you when pi waits for you or finishes, unless you pressed Esc. In herdr and Rex, it shows pi as blocked while a question or an extension's dialog is open. In Rex, pi stays working while it waits on background tasks, subagents, or a compaction that runs before a prompt.
+Pi notifies you when it finishes or needs input unless you canceled with Esc. Herdr and Rex show open questions and dialogs as blocked. Rex shows pending tasks, subagents and pre-prompt compaction as working.
 
-It also tells the agent to ask with `ask_user_question` only for choices it can't make, and never to end a turn with a question in chat.
+Set `callback: false` for long-running services so Rex can show pi as idle.
 
-Start a task that never ends, such as a dev server, with `callback: false`. Otherwise pi stays working.
+The agent uses `ask_user_question` for decisions only you can make. It does not end a turn with a question in chat.
 
 | Key                 | Default | Meaning                            |
 | ------------------- | ------- | ---------------------------------- |
@@ -55,9 +56,9 @@ Start a task that never ends, such as a dev server, with `callback: false`. Othe
 
 ### `auto-mode.ts`
 
-A reviewer model answers pi-permission-system requests instead of you. Rules in `home/agents/default.nix` allow read-only tools, read-only commands, and writes inside the project without a review. The reviewer trusts your messages and your answers to `ask_user_question`, not the agent's tool calls or output.
+A model reviews tool requests for pi-permission-system. The rules in `home/agents/default.nix` allow read-only tools, read-only commands and project writes without review. The reviewer trusts your messages and answers to `ask_user_question`, not tool calls or output.
 
-When the reviewer denies a request, the agent takes the safer step the reviewer names, or asks you and retries once if you approve. Errors, and some requests outside the project, open the permission dialog. After `autoMode.maxDenials` denials in a row, each further denial opens the dialog too.
+After a denial, the agent follows the reviewer's safer alternative or asks for approval before one retry. Errors, some requests outside the project and denials beyond `autoMode.maxDenials` open the permission dialog.
 
 | Key                                     | Default                                                          | Meaning                                                                  |
 | --------------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------ |
@@ -80,131 +81,112 @@ When the reviewer denies a request, the agent takes the safer step the reviewer 
 
 ### `compaction.ts`
 
-Writes the summaries for compaction, `/tree`, and `/end-review` from a fork of the session. The summary sees full tool results and reads the prompt cache. If a fork fails, pi's own summarizer runs. It also:
+Pi summarizes a copy of the session for compaction, `/tree` and `/end-review`. The copy includes full tool results and can reuse the prompt cache. Pi drops thinking blocks that Anthropic would discard after compaction.
 
-- compacts at the end of a turn once context reaches `summaryFork.compactAt` of the model's window.
-- leaves out the thinking blocks Anthropic would drop after a compaction.
-- keeps an idle session's one-hour cache warm for `summaryFork.idle.warmMinutes`, then compacts the session while the cache is still warm.
-- compacts a large session that sat idle, such as after sleep or a restart, before your next prompt. This costs less than writing its whole context to the cache again.
+Pi compacts at the end of a turn when context reaches `summaryFork.compactAt`. If the summary fails, automatic compaction waits. Manual compaction and branch summaries can use pi's own summarizer.
 
-Cache refreshes need pi running and the machine awake. Each one is a `cache-refresh` entry in the session, and the statusline's cost includes it.
+Idle refresh and compaction require a known, finite, positive cache lifetime. `openai-codex` skips both idle actions. `/compact` and the context threshold still work.
 
-| Key                            | Default  | Meaning                                                                                                                |
-| ------------------------------ | -------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `summaryFork.compactAt`        | `0.9`    | Share of the model's context window that triggers compaction                                                           |
-| `summaryFork.idle.minTokens`   | `150000` | Smallest context of an idle session that the extension acts on. `/fast` uses it too                                    |
-| `summaryFork.idle.warmMinutes` | `240`    | How long to refresh an idle session's cache. `0` never refreshes it                                                    |
-| `summaryFork.idle.compact`     | `true`   | Compact the session when the refreshes stop, or on the next prompt if they couldn't run. `false` lets the cache expire |
+For large sessions with a one-hour cache, pi refreshes the cache during the idle period and compacts before expiry. If pi was closed or the machine was asleep, pi checks for expiry before the next prompt. The status line includes refresh costs.
+
+| Key                            | Default  | Meaning                                                                                |
+| ------------------------------ | -------- | -------------------------------------------------------------------------------------- |
+| `summaryFork.compactAt`        | `0.9`    | Fraction of the context window that triggers compaction                                |
+| `summaryFork.idle.minTokens`   | `150000` | Minimum context size for idle actions and `/fast` estimates                            |
+| `summaryFork.idle.warmMinutes` | `240`    | Minutes to refresh an idle cache. `0` disables refreshes.                              |
+| `summaryFork.idle.compact`     | `true`   | Compact after refreshes stop or on resume after expiry. `false` lets the cache expire. |
 
 ### `fast/`
 
-Sets the current model's speed: `off`, `fast`, or `ultrafast`.
+Run `/fast` to choose a speed. Enter applies it to this session. Ctrl+S saves the model default.
 
-- `/fast` opens a picker. Enter sets the speed for this session. Ctrl+S saves it as the model's default.
-- `/fast on`, `/fast ultrafast`, and `/fast off` set the speed for this session without the picker.
-- `--fast` and `--ultrafast` start pi at that speed.
+| Command                 | Effect                                                    |
+| ----------------------- | --------------------------------------------------------- |
+| `/fast off`             | Use standard speed.                                       |
+| `/fast on`              | Use Anthropic fast mode or OpenAI priority.               |
+| `/fast ultrafast`       | Use OpenAI ultrafast on listed models and fast elsewhere. |
+| `--fast`, `--ultrafast` | Set the startup speed.                                    |
 
-Fast turns on Anthropic's fast mode and OpenAI's priority tier. Ultrafast uses OpenAI's ultrafast tier on the models in `fast.ultrafastModels`, and fast on other models. On `openai-codex`, pi requests only the tiers the account's Codex catalog lists.
+For large idle sessions with a warm cache, the picker compares the cost of switching now with compacting first. Estimates require a known, finite, positive cache lifetime.
 
-A speed change makes the next request write the whole context to the cache again. On a large idle session, the picker offers to compact first and shows what each choice costs.
+`openai-codex` uses only tiers in the account catalog. It skips rewrite estimates and compaction offers.
 
-| Key                            | Default                                                        | Meaning                                                                                     |
-| ------------------------------ | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `fast.models`                  | `["claude-fable-5-2", "claude-mythos-5-2", "claude-opus-5-5"]` | Anthropic models that support fast mode                                                     |
-| `fast.beta`                    | `"fast-mode-2026-02-01"`                                       | `anthropic-beta` header that enables it                                                     |
-| `fast.costMultiplier`          | `2`                                                            | Price multiple for Anthropic fast replies                                                   |
-| `fast.ultrafastModels`         | `["gpt-6.3-astra", "gpt-6.2-sol"]`                             | `openai` models that support ultrafast                                                      |
-| `fast.ultrafastCostMultiplier` | `6`                                                            | Price multiple for ultrafast OpenAI replies                                                 |
-| `fastMode`                     | `{}`                                                           | Default speed by `provider/id`: `"fast"` or `"ultrafast"`. A missing model defaults to off. |
+| Key                            | Default                                                        | Meaning                                       |
+| ------------------------------ | -------------------------------------------------------------- | --------------------------------------------- |
+| `fast.models`                  | `["claude-fable-5-2", "claude-mythos-5-2", "claude-opus-5-5"]` | Anthropic models that support fast mode       |
+| `fast.beta`                    | `"fast-mode-2026-02-01"`                                       | `anthropic-beta` header that enables it       |
+| `fast.costMultiplier`          | `2`                                                            | Price multiple for Anthropic fast replies     |
+| `fast.ultrafastModels`         | `["gpt-6.3-astra", "gpt-6.2-sol"]`                             | `openai` models that support ultrafast        |
+| `fast.ultrafastCostMultiplier` | `6`                                                            | Price multiple for ultrafast OpenAI replies   |
+| `fastMode`                     | `{}`                                                           | Speed by `provider/id`. Omit a model for off. |
 
-### `herdr/`
+### Pane tools
 
-In herdr, gives pi tools to run agents and commands in panes, in place of the herdr CLI and skill. Claude Code and Codex keep the herdr skill. The tools work only with the local herdr server, not `herdr --machine`.
+Pi uses the tools for its current server, either herdr or [Rex](https://www.superlogical.com/rex). Claude Code and Codex keep their respective skills. Starting an agent leaves focus in the current pane. Both servers notify pi when an agent finishes, goes idle, blocks or fails.
 
-| Tool                    | What it does                                                                                                                     |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `herdr_start`           | Starts an agent in a new pane next to pi's, a new tab, or a git worktree, and can give it a first task. Focus stays where it is. |
-| `herdr_worktree`        | Creates a git worktree through herdr, or opens an existing one by branch or path, for pi's own work such as reviewing a PR.      |
-| `herdr_worktree_remove` | Removes a worktree through herdr and closes its workspace. Its branch is kept.                                                   |
-| `herdr_watch`           | Prompts an agent or sends it keys. With only an agent, waits on one that's already working.                                      |
-| `herdr_run`             | Runs a command in a new pane or tab you can watch. Can wait for a line of output, such as a server's ready message.              |
-| `herdr_read`            | Shows an agent's state and recent output, or any pane's output, without blank lines and divider lines.                           |
-| `herdr_agents`          | Lists the agents in herdr, with pi's own pane marked.                                                                            |
-| `herdr_close`           | Closes an agent's or a command's pane.                                                                                           |
-| `herdr_focus`           | Switches your herdr view to an agent, or to a pane's tab, when you ask to see it.                                                |
+| Herdr                   | Rex                   | Action                                                                          |
+| ----------------------- | --------------------- | ------------------------------------------------------------------------------- |
+| `herdr_start`           | `rex_start`           | Start an agent in a pane, tab or worktree with an optional task.                |
+| `herdr_worktree`        | `rex_worktree`        | Open or create a worktree for inspection. Use the start tool to assign changes. |
+| `herdr_worktree_remove` | `rex_worktree_remove` | Remove a worktree and close its workspace or tabs. Keep the branch.             |
+| `herdr_watch`           | `rex_watch`           | Send a prompt or keys. With only an agent name, wait for it.                    |
+| `herdr_run`             | `rex_run`             | Run a command in a pane or tab. Optionally wait for matching output.            |
+| `herdr_read`            | `rex_read`            | Read agent state or recent pane output without blank lines or dividers.         |
+| `herdr_agents`          | `rex_agents`          | List agents and identify pi's pane. Rex groups agents by session and tab.       |
+| `herdr_close`           | `rex_close`           | Close a pane.                                                                   |
+| `herdr_focus`           | `rex_focus`           | Switch to a pane on request.                                                    |
 
-- After a prompt, pi gets a message when the agent is done, idle, blocked, or failed, so it doesn't poll.
-- Keys and prompts that start with `/` return the agent's state and screen.
-- A Herdr block above the editor lists the agents pi is waiting on.
-- Worktrees go in herdr's worktree directory, each in its own workspace. pi removes a worktree it made once the work is committed, and discards changes only when you say to.
+#### `herdr/`
 
-No settings.
+Use the local server. Pi does not support `herdr --machine`. Herdr lists pending agents above the editor. Keys and slash commands return the agent's state and screen.
 
-### `rex/`
+Each worktree has its own workspace in herdr's worktree directory. After you commit the work, pi removes worktrees it created. It discards changes only on request.
 
-In [Rex](https://www.superlogical.com/rex), gives pi tools to run agents and commands in panes, in place of the rex CLI and skill. Claude Code and Codex keep the Rex skill. pi gets these tools or herdr's, from whichever server it runs under.
+#### `rex/`
 
-| Tool                  | What it does                                                                                                                                |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `rex_start`           | Starts an agent in a new pane next to pi's, a new tab, another session or a new one, or a git worktree's tab, and can give it a first task. |
-| `rex_worktree`        | Creates or opens a git worktree in its own tab, so pi can read a branch, such as a PR's. pi changes a worktree with `rex_start`.            |
-| `rex_worktree_remove` | Removes a worktree and closes its tabs. Its branch is kept.                                                                                 |
-| `rex_watch`           | Prompts an agent or sends it keys. With only an agent, waits on one that's already working.                                                 |
-| `rex_run`             | Runs a command in a new pane or tab you can watch, in any session. Can wait for a line of output, such as a ready message.                  |
-| `rex_read`            | Shows an agent's state and recent output, or any pane's output, without blank lines and divider lines.                                      |
-| `rex_agents`          | Lists the agents in every Rex session, under their session and tab, with pi's own pane and worktree tabs marked.                            |
-| `rex_close`           | Closes an agent's or a command's pane.                                                                                                      |
-| `rex_focus`           | Switches your Rex view to an agent's or a command's pane, when you ask to see it.                                                           |
+Rex opens each worktree in its own tab. Use `rex_start` and `rex_run` in any session.
 
-- An agent is any program that reports its state with Rex's [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status), such as pi, Claude Code, and Codex. Its name is its pane's label.
-- After a prompt, pi gets a message when the agent is done, idle, blocked, or failed, as in herdr.
-- The tools reach every session. Name another session's pane as `session/name` or by block ID. A `session` label that no session has creates that session.
-- Only terminals are panes. A `rex forward` tunnel isn't.
-- `rex_focus` switches to another session only with Remote Control on in the Rex app's settings.
-- `rex_start`'s pane closes when the agent exits.
-- `rex_run` runs its command with `$SHELL -i -c`, after your shell's prompt hooks, such as direnv's. Its pane stays open with the output until `rex_close`.
-- `wait_for` matches only lines below the `--- rex_run ---` line the command prints first. If the command exits first, the call fails with the exit status.
+Rex lists programs that report their state through the [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status). Use the pane label as the agent name. Only terminals count as panes.
 
-The tools need `panes.lua` and `worktree.lua` from [`home/agents/rex`](../rex), which `home/agents/default.nix` links into `~/.config/rex`.
+- Address another session's pane by `session/name` or block ID. A new `session` label creates a session. Cross-session focus requires Remote Control.
+- `rex_start` closes the pane on exit. `rex_run` keeps it open until `rex_close`.
+- `rex_run` uses `$SHELL -i -c` after shell hooks such as direnv. `wait_for` matches lines after `--- rex_run ---`. An earlier exit returns the command's exit status as an error.
 
-Rex has no worktrees, so `worktree.lua` adds them. New worktrees go in `<directory>/<repository>/<branch>`. `directory` comes from `~/.config/rex/worktree.json`, which `home/agents/default.nix` sets to `~/Developer/.rex/worktrees`. `worktree.lua` also adds a Worktrees category to Rex's command palette. Run the actions outside the palette with `rex do ~/.config/rex/worktree.lua --action NAME`.
+Nix links [panes.lua and worktree.lua](../rex) into `~/.config/rex`. Set `directory` in `~/.config/rex/worktree.json` to change the worktree root. The default path is `~/Developer/.rex/worktrees/<repository>/<branch>`.
 
-| Action                    | What it does                                                                                                                                                                                                   |
-| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `worktree_open`           | **Worktrees…** picks a worktree of the focused pane's repository with fzf. Enter opens it, a new name creates it, ctrl-x removes it. With `branch` or `path`, it opens that worktree and creates it if needed. |
-| `worktree_remove_current` | **Remove This Tab's Worktree** removes the active tab's worktree and closes the tab.                                                                                                                           |
-| `worktree_remove`         | Removes a worktree by `branch` or `path`, with `force` to discard changes. Not in the palette.                                                                                                                 |
-| `worktree_list`           | Lists the repository's worktrees and the tabs they're open in. Not in the palette.                                                                                                                             |
+Use the Worktrees command palette or run `rex do ~/.config/rex/worktree.lua --action NAME`.
+
+| Action                    | Usage                                                                                                                                                           |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `worktree_open`           | Choose Worktrees… to open the fzf picker. Press Enter to open, type a new name to create or press Ctrl+X to remove. Pass `branch` or `path` to skip the picker. |
+| `worktree_remove_current` | Choose Remove This Tab's Worktree to remove the worktree and close its tab.                                                                                     |
+| `worktree_remove`         | Remove by `branch` or `path`. Use `force` to discard changes. Command line only.                                                                                |
+| `worktree_list`           | List the repository's worktrees and tabs. Command line only.                                                                                                    |
 
 ### `mcp-ancestors.ts`
 
-Loads MCP servers from the `.mcp.json` in each folder from a configured root down to the session's folder, as Claude Code does. Nearer files win, and `~/.pi/agent/mcp.json` wins over all of them. `${VAR}` and `${VAR:-default}` expand. Untrusted projects load none.
+Trusted projects load `.mcp.json` files between the configured root and the session directory. Nearer files take precedence. `~/.pi/agent/mcp.json` overrides them all. Values support `${VAR}` and `${VAR:-default}`.
 
 | Key                  | Default | Meaning                                                       |
 | -------------------- | ------- | ------------------------------------------------------------- |
-| `mcpAncestors.roots` | `[]`    | Root folders. The deepest one that contains the session wins. |
+| `mcpAncestors.roots` | `[]`    | Use the nearest configured ancestor of the session directory. |
 
 ### `prompt-sections.ts`
 
-Keeps the prompt cache working when other extensions add to the system prompt. It must run after them, so `home/agents/default.nix` lists it last in `packages`. No settings.
+Load this extension last in `packages` to preserve the cached system prompt when other extensions add instructions.
 
 ### `skill-mention.ts`
 
-`$name` anywhere in a prompt loads that skill. pi's own `/skill:name` works only at the start of a prompt. No settings.
+Use `$name` anywhere in a prompt to load a skill. `/skill:name` works only at the start.
 
 ### `statusline.ts`
 
-Replaces pi's footer with one line of segments. Other extensions' statuses go on a second line. If the settings are invalid, pi keeps its own footer.
+The first footer line shows the selected segments. The second shows other extension statuses. Invalid settings restore pi's default footer.
 
-- `talk`, `autoMode`, and `fast` show those extensions' statuses. Leaving one out hides its status.
-- `cvp` shows the selected Anthropic model's catalog badge, such as `CVP: Defense Access`.
-- `tokens` shows `↑` input and `↓` output tokens since your last message, with `~` while output is an estimate.
-- `cost` shows the session's cost. On a subscription it adds the plan, such as `$0.00 (pro 200)`.
-  - `openai-codex`: `free`, `go`, `plus`, `pro 100`, `pro 200`, `pro 500`, `business`, or `enterprise`, from the login's access token.
-  - `anthropic`: `pro`, `max`, `ultra`, `team`, or `enterprise`, from `claude auth status`. This is the Claude CLI's login, not pi's.
-  - Any other plan shows its raw name, such as `edu_plus`.
-  - After `/login`, the new plan shows on the next model selection.
-  - `(sub)` replaces the plan while it loads, with `--offline`, and when the lookup fails or isn't possible. A failed lookup also shows a warning.
+- Omit `talk`, `autoMode` or `fast` to hide its status. `cvp` shows the Anthropic catalog badge.
+- `tokens` counts input `↑` and output `↓` since your last message. `~` marks estimated output.
+- `cost` shows session cost and the subscription plan. Pi reads the Codex plan from its login token and the Anthropic plan from `claude auth status`, which uses the CLI login. Unknown plans retain their original names.
+- After `/login`, select a model to refresh the plan. `(sub)` means the plan is pending or unavailable, including with `--offline`. Lookup errors also show a warning.
 
 | Key                   | Default                  | Meaning                                                                                                                                |
 | --------------------- | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
@@ -212,20 +194,20 @@ Replaces pi's footer with one line of segments. Other extensions' statuses go on
 
 ### `super-review.ts`
 
-Adds reviewers on other models to pi-review's `/review`. You pick the models after pi-review's dialogs. An Anthropic session suggests `openai-codex/gpt-6.3-astra`, and an OpenAI session suggests `anthropic/claude-fable-5-2`.
+Choose extra reviewers after the `/review` dialogs. Anthropic sessions suggest `openai-codex/gpt-6.3-astra`. OpenAI sessions suggest `anthropic/claude-fable-5-2`.
 
-The reviewers review the same change, and the session's model settles their findings over discussion rounds. After the last round, it drops disputed findings and gives each disputed priority the lowest one proposed.
+The session model resolves disagreements. After the last round, it drops findings still in dispute. If only the priority remains disputed, it uses the lowest proposed priority.
 
-| Key                                  | Default | Meaning                                                                                                   |
-| ------------------------------------ | ------- | --------------------------------------------------------------------------------------------------------- |
-| `superReview.adversaries.<provider>` | none    | Models for the "Adversaries" option, as `{ "model", "thinking" }`. ctrl+s in the custom picker saves them |
-| `superReview.rounds`                 | `3`     | Rounds before the deadlock rule, multiplied by the number of adversaries                                  |
+| Key                                  | Default | Meaning                                                                |
+| ------------------------------------ | ------- | ---------------------------------------------------------------------- |
+| `superReview.adversaries.<provider>` | none    | List of `{ "model", "thinking" }` entries. Ctrl+S saves the selection. |
+| `superReview.rounds`                 | `3`     | Discussion rounds per additional reviewer                              |
 
 ### `talk.ts`
 
-Read-only talk mode. `/talk` or shift+tab turns it on and off, and `--talk` starts pi with it on. It blocks `talk.blockedTools` and adds `talk.prompt` to the system prompt. Bash stays available for research. Each branch keeps its own setting. On models without mid-conversation system messages, each toggle misses the prompt cache.
+Toggle talk mode with `/talk` or Shift+Tab. Start pi with `--talk` to enable it. Each branch remembers its setting. Talk mode adds `talk.prompt` and blocks `talk.blockedTools`. Bash remains available. Toggling invalidates the prompt cache on models that cannot accept mid-conversation system messages.
 
-| Key                 | Default             | Meaning                                            |
-| ------------------- | ------------------- | -------------------------------------------------- |
-| `talk.prompt`       | none, required      | Prompt section text. nix sets it from `talkPrompt` |
-| `talk.blockedTools` | `["edit", "write"]` | Tools blocked in talk mode                         |
+| Key                 | Default             | Meaning                                        |
+| ------------------- | ------------------- | ---------------------------------------------- |
+| `talk.prompt`       | none, required      | System instructions set by `talkPrompt` in Nix |
+| `talk.blockedTools` | `["edit", "write"]` | Tools blocked in talk mode                     |

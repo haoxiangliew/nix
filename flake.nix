@@ -219,9 +219,7 @@
             '';
           };
 
-          # Every fluidstack repo shares this shell. Projects opt in with
-          #   use flake "$HOME/Developer/nix#fluidstack"
-          # in their .envrc.
+          # To use this shell, add `use flake "$HOME/Developer/nix#fluidstack"` to .envrc.
           fluidstack = pkgs.unstable.mkShell {
             packages =
               with pkgs.unstable;
@@ -259,7 +257,7 @@
 
             shellHook = ''
               if [ -f .prototools ]; then
-                # Install first, because proto activate only exports directories for installed tools.
+                # `proto activate` adds only installed tools to PATH.
                 proto use
                 eval "$(proto activate bash --export)"
               fi

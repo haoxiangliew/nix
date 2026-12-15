@@ -25,7 +25,6 @@ export async function extractCliSigner(bytes: Buffer): Promise<CliSignerConfig> 
     case 0xfeedfacf:
       return extractArm64CliSigner(bytes);
     case 0x464c457f: {
-      // Loads the iced-x86 WASM decoder only when an ELF binary needs a scan.
       const { extractElfCliSigner } = await import("./x64.ts");
 
       return extractElfCliSigner(bytes);

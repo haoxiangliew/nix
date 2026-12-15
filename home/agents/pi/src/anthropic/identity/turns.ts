@@ -33,16 +33,10 @@ const Body = Type.Object({
 
 type Body = Static<typeof Body>;
 
-/** How the installed CLI sends the second request of a prompt. */
 export interface TurnFormat {
-  /**
-   * false means no message threads. With "billing", a continue keeps only the billing system block
-   * and drops tools. With "full", a continue repeats the full system prompt and tools.
-   */
+  // "billing" resends only the billing block. "full" resends the system prompt and tools.
   readonly threads: false | "billing" | "full";
-  /** The billing header names the previous response's request-id. */
   readonly previousRequest: boolean;
-  /** The request after a tool batch reports its tool durations. */
   readonly toolDurations: boolean;
 }
 
@@ -50,7 +44,6 @@ export interface TurnContext {
   readonly signer: CliSignerConfig;
   readonly prefix: string;
   readonly profile: CliProfile;
-  /** cc_version the CLI must send for `prompt`. */
   readonly version: (prompt: string) => string;
 }
 
@@ -124,7 +117,7 @@ function previousRequest(
   return true;
 }
 
-// Both requests answer one prompt, so the prompt and turn counters stay the same.
+// Both requests belong to one prompt. The counters must agree.
 function assertBilling(parsed: Parsed, capture: TurnCapture, context: TurnContext): boolean {
   const first = billing(parsed.first, context.prefix);
   const second = billing(parsed.second, context.prefix);
@@ -211,7 +204,6 @@ function assertDiagnostics(parsed: Parsed, capture: TurnCapture, profile: CliPro
   }
 }
 
-// Headers that may differ between the two requests of one prompt.
 function variableHeader(
   name: string,
   first: string | undefined,
@@ -245,8 +237,7 @@ function toolDurations(parsed: Parsed, capture: TurnCapture): boolean {
 
   for (const name of names) {
     if (first[name] !== second[name] && !variableHeader(name, first[name], second[name])) {
-      // Leaves out the header's name, because pi-ai reads an error that contains "thread" as a
-      // thread rejection.
+      // Omit the header name. Pi treats "thread" in errors as a thread rejection.
       throw changed("request headers");
     }
   }

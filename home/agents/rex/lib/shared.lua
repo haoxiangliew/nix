@@ -1,6 +1,3 @@
--- Helpers for worktree.lua: running commands, files, locks, and Rex's sessions and panes. It's
--- required from the configuration and when worktree.lua runs as a script.
-
 local TERMINAL = "com.superlogical.terminal"
 local SHELL = TERMINAL .. ".shell"
 
@@ -36,7 +33,6 @@ local function tildify(path)
   return path
 end
 
--- Whether path is dir or inside it.
 local function within(path, dir)
   return path == dir or path:sub(1, #dir + 1) == dir .. "/"
 end
@@ -55,7 +51,6 @@ local function exists(path)
   return exec({ "test", "-e", path }).ok
 end
 
--- A JSON file's contents, or nil when it doesn't exist.
 local function read_json(path)
   if not exists(path) then
     return nil
@@ -80,7 +75,6 @@ local function read_json(path)
   return value
 end
 
--- git lists paths as they were given, so paths are compared once symlinks such as /tmp are resolved.
 local function realpath(path)
   local result = exec({ "sh", "-c", 'cd -P -- "$1" && pwd', "realpath", path })
 
@@ -88,7 +82,7 @@ local function realpath(path)
     fail(("%s isn't a directory."):format(tildify(path)))
   end
 
-  -- Only pwd's newline goes, since a directory's name can end in whitespace.
+  -- Trailing whitespace can be part of the directory name.
   return (result.stdout:gsub("\n$", ""))
 end
 
@@ -96,8 +90,6 @@ local function slug(branch)
   return (branch:gsub("[^%w._-]+", "-"))
 end
 
--- The process this file runs in: the Rex server for an action from the configuration, or
--- `rex do` for a script.
 local pid = nil
 
 local function own_pid()
@@ -108,7 +100,6 @@ local function own_pid()
   return pid
 end
 
--- Writes text to path, and fails on any open, write, or close error.
 local function write_file(path, text)
   local file, open_err = io.open(path, "w")
 
@@ -124,7 +115,6 @@ local function write_file(path, text)
   end
 end
 
--- Writes value as JSON to path, through a temporary file, so a reader never sees half of it.
 local function write_json(path, value)
   local dir = path:match("^(.*)/[^/]+$")
   local made = exec({ "mkdir", "-p", dir })
@@ -144,7 +134,6 @@ local function write_json(path, value)
   end
 end
 
--- What the lock's holder wrote, or "" before it has written it.
 local function lock_holder(path)
   local file = io.open(path .. "/pid", "r")
 
@@ -159,21 +148,18 @@ local function lock_holder(path)
   return holder
 end
 
--- The lock directory's inode, which tells a lock from a later one at the same path.
+-- The inode distinguishes successive locks at the same path before either has a PID.
 local function lock_inode(path)
   local listed = exec({ "ls", "-di", path })
 
   return listed.ok and listed.stdout:match("^%s*(%d+)") or nil
 end
 
--- An action from the configuration runs in the Rex server, which stops it after 30 seconds in a way
--- it can't catch. Its lock would then outlive it, held by the server, which still runs. So such a
--- lock also holds a time after which it's abandoned, in seconds from now. A script's lock lasts as
--- long as its process.
+-- Rex stops configuration actions after 30 seconds without cleanup.
+-- Their locks need an expiry because the server process stays alive.
 local ACTION_LOCK_SECONDS = 40
 
--- What a lock holds: the holder's process ID, and for an action from the configuration, when the
--- lock is abandoned. rex.stop exists only in scripts.
+-- Only scripts have rex.stop.
 local function holder_record()
   if rex.stop == nil then
     return ("%s %d"):format(own_pid(), os.time() + ACTION_LOCK_SECONDS)
@@ -182,7 +168,6 @@ local function holder_record()
   return own_pid()
 end
 
--- Whether a lock's holder is gone: its process exited, or its time ran out.
 local function holder_gone(holder)
   local holder_pid, expires = holder:match("^(%d+) ?(%d*)$")
 
@@ -197,13 +182,10 @@ local function holder_gone(holder)
   return not exec({ "kill", "-0", holder_pid }, { stderr = false }).ok
 end
 
--- A holder writes its process ID right after it makes the lock, so a lock that has none for this
--- many seconds belongs to a holder that stopped in between.
+-- Give the holder time to write its PID after mkdir.
 local PIDLESS_GRACE = 5
 
--- Removes the lock of a holder that died, or of one that stopped before writing its process ID.
--- One caller at a time does this, and it checks the holder again first, so it can't remove a lock
--- that another caller has just taken.
+-- Serialize cleanup and recheck ownership to avoid deleting a new lock.
 local function break_lock(path, holder, inode)
   local breaking = path .. ".break"
 
@@ -218,20 +200,16 @@ local function break_lock(path, holder, inode)
   exec({ "rmdir", breaking })
 end
 
--- A lock is a directory, which mkdir makes for one caller only, with the holder's process ID in it.
--- A holder that died leaves its lock behind, which the next caller removes.
 local function lock(path, wait)
   exec({ "mkdir", "-p", STATE_DIR })
 
-  -- Each try also runs commands, so the wait goes by the clock rather than by counting tries.
   local deadline = os.time() + wait.seconds
   local pidless, pidless_since = nil, nil
 
   repeat
     local made = exec({ "mkdir", path })
 
-    -- A lock that isn't there wasn't taken, so mkdir failed for another reason, such as
-    -- permissions, unless its holder released it just now.
+    -- Retry once in case the holder released the lock between mkdir and exists.
     if not made.ok and not exists(path) then
       made = exec({ "mkdir", path })
 
@@ -260,7 +238,6 @@ local function lock(path, wait)
     elseif rex.sleep ~= nil then
       rex.sleep(wait.poll)
     else
-      -- An action from the configuration has no rex.sleep.
       exec({ "sleep", tostring(wait.poll) })
     end
   until os.time() >= deadline
@@ -289,8 +266,6 @@ local function with_lock(path, wait, fn)
   return result
 end
 
--- Session lookups
-
 local function call(method, args)
   local result, err = rex.call(method, args)
 
@@ -301,10 +276,7 @@ local function call(method, args)
   return result
 end
 
--- In a script, Rex ends a failed call's message with its code, such as
--- `(status=404 code=session_not_found)`. An action from the configuration file gets only the
--- message, with no code. There, only the two messages that say a session or pane is gone count:
--- `session session:… not found` and `block not found: block:…`. Any other error has no code.
+-- Rex omits error codes in configuration actions, so match the exact messages there.
 local function error_code(err)
   local message = tostring(err)
   local code = message:match("code=([%w_]+)%)")
@@ -320,18 +292,15 @@ local function error_code(err)
   return nil
 end
 
--- Whether a failed call's error says its pane or session is gone, as when it closed meanwhile.
 local function gone(err)
   local code = error_code(err)
 
   return code == "not_found" or code == "session_not_found"
 end
 
--- A script's connection changes only the sessions it's attached to, so it attaches to each session
--- it acts on. An action from the configuration file acts for its client, which needs none of this.
 local attached = {}
 
--- Only scripts have rex.after, and a script run with --all and no session has no rex.session_id.
+-- Only scripts have rex.after and must attach before changing another session.
 local function attach(session_id)
   if rex.after == nil or session_id == rex.session_id or attached[session_id] then
     return true
@@ -358,7 +327,6 @@ local function in_session(method, args)
   return call(method, args)
 end
 
--- A session method's result, or nil once the session is gone, which in_session treats as an error.
 local function session_result(method, session_id)
   local ok, err = attach(session_id)
   local result = nil
@@ -374,7 +342,6 @@ local function session_result(method, session_id)
   return result
 end
 
--- Views by session, or false for a session Rex says is gone.
 local function viewer()
   local views = {}
 
@@ -419,7 +386,6 @@ local function window_of_block(view, block_id)
   return nil
 end
 
--- A terminal method's result, or nil once the pane or its session is gone.
 local function terminal(session_id, block_id, method)
   local where = { session_id = session_id, block_id = block_id }
   local result, err = rex.block.call(TERMINAL, method, where)
@@ -435,8 +401,7 @@ local function processes(session_id, block_id)
   return terminal(session_id, block_id, "process")
 end
 
--- Where a pane's terminal is, or nil when Rex doesn't know. The second value is true when the pane
--- or its session is gone.
+-- A second result of true distinguishes a closed pane or session from an unknown directory.
 local function block_cwd(session_id, block_id)
   if block_id == nil then
     return nil
@@ -476,8 +441,6 @@ local function context(ctx)
   return session_id, block_id
 end
 
--- Opens a floating pane in the caller's tab that runs `script` with sh, for a picker. `args` are
--- the script's $1, $2, and so on.
 local function float_script(ctx, label, cwd, script, args)
   local session_id, block_id = context(ctx)
   local window = window_of_block(viewer()(session_id), block_id)
@@ -496,8 +459,7 @@ local function float_script(ctx, label, cwd, script, args)
   })
 end
 
--- The path of the file that calls this, so a picker can run it as a script. A script's source is
--- its path, which Lua would start with `@`. A file loaded by name gets the configuration's copy.
+-- The picker needs a script path even when Rex loads the caller by name.
 local function source_path(name)
   local source = (debug.getinfo(2, "S").source:gsub("^@", ""))
 

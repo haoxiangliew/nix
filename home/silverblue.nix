@@ -2,8 +2,7 @@
 
 {
   home = {
-    # ostree bind-mounts /home to /var/home, and Home Manager compares this
-    # against $HOME at activation time.
+    # OSTree mounts /var/home at /home. Home Manager checks the path against $HOME.
     homeDirectory = "/var/home/${config.home.username}";
 
     packages = with pkgs; [
@@ -17,18 +16,14 @@
     options = "--delete-older-than 30d";
   };
 
-  # The host installs Ghostty through rpm-ostree or Flatpak, not Home Manager,
-  # and there is no systemd user session here to manage it.
+  # The host manages Ghostty. This session has no systemd user service.
   programs.ghostty = {
     package = null;
     systemd.enable = false;
     settings.font-size = 9;
   };
 
-  # Nothing here resolves MIME types through the Nix profile. No GUI packages
-  # come from Home Manager, and targets.genericLinux is off, so XDG_DATA_DIRS
-  # never includes the profile. Nothing can read the generated database, so skip
-  # it and the three packages it pulls in.
+  # XDG_DATA_DIRS excludes this profile, so applications cannot use its MIME database.
   xdg.mime.enable = false;
 
   hx.onePassword.agentSocket = "${config.home.homeDirectory}/.1password/agent.sock";

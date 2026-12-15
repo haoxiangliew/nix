@@ -24,7 +24,6 @@ export function elapsed(ms: number): string {
     : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }
 
-// Agent output has many blank lines and divider lines, so only lines with text count.
 export function nonBlank(output: string, limit: number): string {
   return output
     .split("\n")
@@ -33,8 +32,7 @@ export function nonBlank(output: string, limit: number): string {
     .join("\n");
 }
 
-// Keeps the last lines with text. One line of a log can be huge, so the output also gets the byte
-// limit of pi's own bash output. Returns a note when it cuts, then the output.
+// A single log line can exceed pi's bash output limit.
 export function trimRead(read: string, lines: number): string {
   const output = truncateTail(nonBlank(read, lines), {
     maxLines: lines,
@@ -48,14 +46,9 @@ export function trimRead(read: string, lines: number): string {
   return `${note}\n\n${output.content}`;
 }
 
-/** Ends a wait for output because the command no longer runs. Its message says what to do next. */
 export class CommandEnded extends Error {}
 
-/**
- * Reports the line `wait` finds in a running command's output. The command keeps running, so a
- * failed wait names the `<tools>_read` and `<tools>_close` tools that can check on it, unless the
- * wait ended with CommandEnded.
- */
+// Unless wait throws CommandEnded, a failed wait leaves the command running.
 export async function matchedOutput(
   running: string,
   pattern: string,
@@ -73,7 +66,6 @@ export async function matchedOutput(
     );
   });
 
-  // One line of a log can be huge.
   const matched = truncateTail(line.trim(), { maxBytes: DEFAULT_MAX_BYTES });
   const cut = matched.truncated ? ` It's cut to the last ${formatSize(DEFAULT_MAX_BYTES)}.` : "";
 

@@ -1,11 +1,9 @@
 /**
- * Counts the work a pi session still waits on after its run ends: background tasks that call back,
- * background subagents, agents in other panes, and prompts whose run hasn't started. Each starts
- * another run, so the session isn't done yet. attention.ts reports such a session as working.
+ * attention.ts keeps a session marked as working if a callback, subagent, pane agent or
+ * queued prompt will start another run.
  *
- * pi-better-background-tasks has no API for its tasks, so this reads its files. Anything it can't
- * read counts as no pending work. So if those files change, pi reports done early again, and no
- * session stays working forever.
+ * pi-better-background-tasks has no task API. Ignore unreadable files so a format change
+ * can make pi report completion early but can't keep a session busy forever.
  */
 
 import type { SubagentsService } from "@gotgenes/pi-subagents";
@@ -17,8 +15,7 @@ import { join } from "node:path";
 import { Type, type Static, type TSchema } from "typebox";
 import { Value } from "typebox/value";
 
-// A task's result starts a run of its own, a moment after the task ends. A task that ended less
-// than this long ago still counts.
+// Count recent completions until their results can start the next run.
 const RESULT_GRACE_MS = 10_000;
 
 // How long a durable task gets to start its runner.
@@ -63,9 +60,7 @@ export interface PendingWork {
   // Background tasks that are running, or whose result is about to arrive.
   tasks: number;
   subagents: number;
-  // Agents in other panes that the session waits on.
   agents: number;
-  // Prompts whose run hasn't started.
   prompts: number;
 }
 
@@ -88,12 +83,10 @@ function addCount(kind: Counted, count: Count): () => void {
   return () => counts(kind).delete(count);
 }
 
-/** Adds a count of the agents a session waits on. Returns a function that removes it. */
 export function countPendingAgents(count: Count): () => void {
   return addCount("agents", count);
 }
 
-/** Adds a count of the prompts whose run hasn't started. Returns a function that removes it. */
 export function countPendingPrompts(count: Count): () => void {
   return addCount("prompts", count);
 }
@@ -116,7 +109,7 @@ function entries(directory: string): string[] {
   }
 }
 
-// When the process started, as pi-better-background-tasks records it, or undefined when it's gone.
+// Match the start time format in pi-better-background-tasks.
 function startTime(pid: number): string | undefined {
   try {
     const started = execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
@@ -136,7 +129,7 @@ function startTime(pid: number): string | undefined {
   }
 }
 
-// Another process can reuse the PID, and it has a different start time.
+// Check the start time because another process can reuse the PID.
 function alive(pid: number | undefined, started: string | undefined): boolean {
   const actual = pid === undefined ? undefined : startTime(pid);
 
@@ -219,7 +212,6 @@ function total(kind: Counted): number {
   return [...counts(kind)].reduce((sum, count) => sum + count(), 0);
 }
 
-/** The work the session with this ID waits on, or undefined when there is none. */
 export function pendingWork(
   session: string,
   subagents: SubagentsService | undefined,

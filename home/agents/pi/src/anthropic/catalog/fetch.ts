@@ -9,17 +9,14 @@ import { writePrivateFile } from "../../lib/core/index.ts";
 import { isUuid } from "../fields.ts";
 import { billingFilePath } from "../files.ts";
 
-// The interactive CLI fetches this list for its model picker. `claude --print` doesn't, so the
-// profile probe never sees this request, and its headers follow the CLI's source instead.
+// Only the interactive CLI fetches the catalog. The `--print` probe never sees its headers.
 const SURFACE = "cc";
 const CLIENT_PLATFORM = "claude_code_cli";
 const TIMEOUT_MS = 5000;
 const MAX_BYTES = 1_048_576;
 
-/** The CLI refetches on each launch and treats a list older than this as stale. */
 export const CATALOG_TTL_MS = 60 * 60 * 1000;
 
-// One line of printable text, as the CLI requires of the names and badges it shows.
 const Label = Type.String({ minLength: 1, maxLength: 80, pattern: "^[^\\u0000-\\u001f\\u007f]+$" });
 
 const Count = Type.Integer({ minimum: 1 });
@@ -65,14 +62,12 @@ const CatalogModel = Type.Object({
   badge: Type.Optional(Type.Object({ message: Type.String(), warning: Type.Boolean() })),
   contextWindow: Type.Optional(Count),
   maxTokens: Type.Optional(Count),
-  /** The API answers this model's safety refusals with another model, as with Fable. */
   refusalFallback: Type.Boolean(),
 });
 
 export type CatalogModel = Static<typeof CatalogModel>;
 
-// Holds no account, organization, or token values. `scope` is a hash of the account and
-// organization, so pi can tell which login the catalog belongs to.
+// Hash the account and organization together. Never store either identifier or the token.
 const Catalog = Type.Object({
   scope: Type.String(),
   fetchedAt: Type.Integer({ minimum: 0 }),
@@ -88,7 +83,6 @@ function readSavedText(path: string): string | undefined {
   try {
     return readFileSync(path, "utf8");
   } catch (cause) {
-    // No refresh has saved a catalog yet.
     if (cause instanceof Error && "code" in cause && cause.code === "ENOENT") {
       return undefined;
     }
@@ -97,7 +91,6 @@ function readSavedText(path: string): string | undefined {
   }
 }
 
-/** The catalog the last refresh saved, if any. Throws if the file can't be read or is invalid. */
 export function readSavedCatalog(): Catalog | undefined {
   const path = savedPath();
   const text = readSavedText(path);
@@ -145,8 +138,7 @@ export function catalogScope(identity: ClaudeIdentity): string {
     .digest("hex");
 }
 
-// The probe runs `claude --print`, whose user agent names the sdk-cli entrypoint. The interactive
-// CLI, which fetches the catalog, names cli.
+// The interactive CLI uses `cli` instead of the probe's `sdk-cli` entry point.
 function cliUserAgent(identity: ClaudeIdentity): string {
   if (
     identity.profile.headers["user-agent"] !== `claude-cli/${identity.version} (external, sdk-cli)`
@@ -161,7 +153,6 @@ function displayName(name: string): string {
   return name.startsWith("Claude ") ? name : `Claude ${name}`;
 }
 
-// Like the CLI, ignores a badge it can't read and keeps the model.
 function catalogModel(row: Row): CatalogModel {
   const badge = Value.Check(Badge, row.program_badge) ? row.program_badge : undefined;
   const runtime = row.runtime;
@@ -176,7 +167,6 @@ function catalogModel(row: Row): CatalogModel {
   };
 }
 
-// Stops reading once the body passes MAX_BYTES, which cancels the response.
 async function readLimited(body: ReadableStream<Uint8Array>): Promise<string> {
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -194,7 +184,6 @@ async function readLimited(body: ReadableStream<Uint8Array>): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-// Like the CLI, skips disabled and deprecated rows, and rows not offered on Anthropic's own API.
 function listed(row: Row): boolean {
   return (
     row.disabled !== true &&
@@ -203,8 +192,7 @@ function listed(row: Row): boolean {
   );
 }
 
-// Like the CLI, skips invalid rows. A response without the cc list has no models, so the saved ones
-// are dropped.
+// A missing cc list clears previously saved models.
 async function readCatalog(response: Response): Promise<CatalogModel[]> {
   if (response.body === null) {
     throw new Error("the model catalog response has no body");
@@ -238,7 +226,6 @@ async function denialCode(response: Response): Promise<string | undefined> {
   return Value.Check(Denial, body) ? body.error.details.error_code : undefined;
 }
 
-// Like the CLI, clears the badges but keeps the models when the token can't read the list.
 async function deniedModels(
   response: Response,
   previous: Catalog | undefined,
@@ -263,7 +250,6 @@ async function deniedModels(
   });
 }
 
-// The headers of the CLI's request for a claude.ai account, in its order.
 function catalogHeaders(identity: ClaudeIdentity, token: string, etag: string | undefined) {
   const headers = new Headers({
     accept: "application/json, text/plain, */*",
@@ -282,10 +268,7 @@ function catalogHeaders(identity: ClaudeIdentity, token: string, etag: string | 
   return headers;
 }
 
-/**
- * Fetches the account's model catalog as the interactive CLI does. It revalidates `previous`, which
- * must belong to the same login.
- */
+// Revalidate only a catalog for the same login.
 export async function fetchCatalog(
   identity: ClaudeIdentity,
   token: string,

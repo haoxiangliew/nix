@@ -1,94 +1,82 @@
-# haoxiangliew's nix config
+# Nix configuration
 
-this is probably v4? of my nix config, with a few stated goals:
+Nix manages the development environment with minimal root access. The host runs Fedora Silverblue on `x86_64-linux` or macOS on `aarch64-darwin`.
 
-1. offload the unstable root OS layers to:
-   - [haoxiangliew/silverblue](https://github.com/haoxiangliew/silverblue) on `x86_64-linux`
-     - see that repo for installation
-   - macOS on `aarch64-darwin`
+## Binary caches
 
-2. keep things as rootless as possible, especially on Silverblue
-
-**why not NixOS?** i have work to do. nix should manage my developer environment, not my workstation.
-
-### `trusted-users`
-
-do this before the first switch. the `nixConfig` binary caches apply only to trusted users, so an untrusted build ignores them and compiles everything from source. add yours to `/etc/nix/nix.conf`:
+Only trusted users can use the flake's binary caches. Before the first switch, add this line to `/etc/nix/nix.conf`. Replace `$USER` with your login name.
 
 ```bash
 trusted-users = root $USER
 ```
 
-on darwin the installer handles this. `darwin/default.nix` takes the file over.
+On macOS, the installer sets this up. `darwin/default.nix` manages the file after the first switch.
 
-### Silverblue
+## Silverblue
 
-prerequisites: [haoxiangliew/silverblue](https://github.com/haoxiangliew/silverblue)
+Install [haoxiangliew/silverblue](https://github.com/haoxiangliew/silverblue) first.
 
-#### bootstrap `home-manager`
+### Home Manager
 
-on a fresh install, `home-manager` isn't in `$PATH` yet
+First switch:
 
 ```bash
 nix run home-manager/release-26.11 -- switch --flake .#$USER@$HOSTNAME
 ```
 
-after that, `home-manager switch --flake .#$USER@$HOSTNAME` is enough
+For later switches, run `home-manager switch --flake .#$USER@$HOSTNAME`.
 
-#### captive portals
+### Captive portals
 
-we run DNS-over-TLS through `systemd-resolved`, and a captive portal has to hijack DNS to send you to its sign-in page. it cannot hijack TLS, so nothing resolves and the sign-in page never appears.
+DNS over TLS can prevent the portal from redirecting you to its sign-in page. Run `captive-portal` and follow the prompts. It disables DNS over TLS on one link and asks NetworkManager to check connectivity. Sign in when GNOME prompts you.
 
-`captive-portal` steps through the fix with y/N prompts. it turns DNS-over-TLS off on the connected link, then re-runs NetworkManager's connectivity check so GNOME offers "Sign in to network". after you sign in, it reverts the link and flushes the caches. the revert runs on every exit path, so ctrl-c is safe.
+On exit, including Ctrl+C, the script restores the link settings and flushes the DNS cache.
 
 ```bash
-captive-portal            # picks the connected wifi link
-captive-portal wlp1s0     # or name one
+captive-portal          # Use the active Wi-Fi link.
+captive-portal wlp1s0   # Choose a link.
 ```
 
-or by hand:
+To do this manually, replace `wlp1s0` with your interface:
 
 ```bash
 resolvectl dnsovertls wlp1s0 no
 nmcli networking connectivity check
-# sign in to the portal
+# Sign in when GNOME prompts you.
 ```
 
-GNOME should now offer "Sign in to network". then put the `systemd-resolved` settings back:
+Restore the link settings after sign-in:
 
 ```bash
 resolvectl revert wlp1s0
 resolvectl flush-caches
 ```
 
-#### 1Password
+### 1Password
 
-the stable 1Password release no longer works under `rpm-ostree` systems like fedora silverblue, so it needs a nightly build. see the [1password community thread](https://www.1password.community/1password-at-home-31/update-to-fedora-silverblue-fails-25075).
+Use the nightly build on Silverblue. The [stable release fails on rpm-ostree](https://www.1password.community/1password-at-home-31/update-to-fedora-silverblue-fails-25075).
 
-you also need to set up [yama](https://support.1password.com/linux-ptrace-scope-issue/#if-yama-is-loaded) before you can import or export files:
+Set [Yama's ptrace scope](https://support.1password.com/linux-ptrace-scope-issue/#if-yama-is-loaded) before importing or exporting files:
 
 ```bash
 sudo sysctl -w kernel.yama.ptrace_scope=1 | sudo tee -a /etc/sysctl.conf
 ```
 
-### Darwin
+## macOS
 
-prerequisites:
+Install [Determinate Nix](https://docs.determinate.systems/determinate-nix/#getting-started) and [Homebrew](https://brew.sh/).
 
-- install [determinate nix](https://docs.determinate.systems/determinate-nix/#getting-started)
-- install [homebrew](https://brew.sh/)
+### nix-darwin
 
-#### bootstrap `darwin-rebuild`
-
-on a fresh install, `darwin-rebuild` isn't in `$PATH` yet
+First switch:
 
 ```bash
 sudo -H nix run github:LnL7/nix-darwin/nix-darwin-26.11#darwin-rebuild -- switch --flake .#$USER@$HOSTNAME
 ```
 
-after that, `sudo darwin-rebuild switch --flake .#$USER@$HOSTNAME` is enough
+For later switches, run `sudo darwin-rebuild switch --flake .#$USER@$HOSTNAME`.
 
-### `fish` as the login shell
+## Fish as the login shell
 
 ```bash
 echo "$HOME/.nix-profile/bin/fish" | sudo tee -a /etc/shells

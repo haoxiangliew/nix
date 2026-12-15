@@ -75,7 +75,6 @@ export function readVector(image: Arm64MachO, baseAddress: number, load: number)
   return [data.readBigInt64LE(0), data.readBigInt64LE(8)];
 }
 
-/** The 128-bit constants that each ADRP and LDR Q pair loads. */
 export function vectors(image: Arm64MachO, words: readonly number[], address: number): bigint[][] {
   return words.flatMap((load, index) => {
     const page = words[index - 1] ?? 0;
@@ -115,7 +114,8 @@ function addValue(word: number, registers: Map<number, Arm64Value>): void {
     return;
   }
 
-  registers.set(register, { kind: base.kind, value: base.value + immediate(word) });
+  const shift = (word & (1 << 22)) === 0 ? 0 : 12;
+  registers.set(register, { kind: base.kind, value: base.value + (immediate(word) << shift) });
 }
 
 function copyValue(word: number, registers: Map<number, Arm64Value>): void {
@@ -135,8 +135,12 @@ function storeByte(
   stack: Map<number, number>,
 ): void {
   const value = registers.get(word & 31);
-  requireSupported(value?.kind === "integer" && value.value >= 0 && value.value <= 255);
-  stack.set(immediate(word), value.value);
+
+  if (value?.kind === "integer" && value.value >= 0 && value.value <= 255) {
+    stack.set(immediate(word), value.value);
+  } else {
+    stack.delete(immediate(word));
+  }
 }
 
 function interpretWord(
@@ -147,7 +151,7 @@ function interpretWord(
 ): void {
   if (isAdrp(word)) {
     registers.set(word & 31, { kind: "address", value: pageAddress(pc, word) });
-  } else if (masked(word, 0xffc00000) === 0x91000000) {
+  } else if (masked(word, 0xff800000) === 0x91000000) {
     addValue(word, registers);
   } else if (masked(word, 0x7f800000) === 0x52800000 || masked(word, 0x7f800000) === 0x72800000) {
     wideValue(word, registers);
@@ -158,7 +162,7 @@ function interpretWord(
   }
 }
 
-/** Tracks constants through straight-line code only. */
+// Track constants only within straight-line code.
 export function trackCalls(
   words: readonly number[],
   address: number,

@@ -6,9 +6,8 @@
 }:
 
 let
-  # GitHub allows 60 unauthenticated API requests an hour, and `nix flake update`
-  # makes one for each github: input. Activation writes the token, so it stays out
-  # of the repo and the Nix store.
+  # Flake updates can exceed GitHub's limit of 60 anonymous requests per hour.
+  # Write the token at activation to keep it out of the Nix store.
   accessTokens = "${config.xdg.configHome}/nix/access-tokens.conf";
 
   writeAccessTokens = pkgs.writeShellScript "write-nix-access-tokens" ''
@@ -16,8 +15,7 @@ let
 
     target=${lib.escapeShellArg accessTokens}
 
-    # Remove the old token too. If GitHub revoked it, every GitHub request from
-    # Nix fails.
+    # A revoked token breaks all GitHub requests.
     if ! token="$(${lib.getExe config.programs.gh.package} auth token --hostname github.com)" \
       || [[ -z "$token" ]]; then
       ${pkgs.coreutils}/bin/rm -f "$target"
@@ -36,9 +34,8 @@ let
   '';
 in
 {
-  # Home Manager's nix.extraOptions needs nix.package, and Determinate Nix leaves
-  # it null. So this module writes nix.conf directly. Nix skips the !include when
-  # the file is missing.
+  # Determinate Nix leaves nix.package unset, so Home Manager cannot set nix.extraOptions.
+  # Nix ignores a missing !include file.
   xdg.configFile."nix/nix.conf".text = ''
     !include ${accessTokens}
   '';

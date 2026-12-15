@@ -1,16 +1,6 @@
--- Git worktrees as Rex tabs.
---
--- A worktree tab is a window that worktree_open made for a worktree. Rex keeps no data on a window,
--- so a state file maps each such window to its worktree. Any tab can still cd into a worktree; only
--- the ones this file opened count as its tab.
---
--- init.lua requires this file for the command palette. Agents run it as a script instead, as in
--- `rex do ~/.config/rex/worktree.lua --action worktree_open branch=x`, because an action from the
--- configuration file gets 30 seconds, and `git worktree add` can take longer in a big repository.
---
--- worktree.json beside this file sets `directory`, where new worktrees go, as
--- <directory>/<repository>/<branch>, and `git`, the git to run. REX_WORKTREES_DIR overrides
--- `directory`, as tests do. The Rex server's PATH is only the system's, so `git` matters there.
+-- Rex stores no window metadata, so we track only tabs created by worktree_open.
+-- Agents run this file as a script because git worktree add can exceed Rex's
+-- 30-second limit for configuration actions.
 
 local shared = require("lib.shared")
 local worktree_tabs = require("lib.worktree_tabs")
@@ -28,24 +18,18 @@ local open_tabs = worktree_tabs.open_tabs
 
 local DEFAULT_DIR = "~/Developer/.rex/worktrees"
 
--- How long a call waits for another on the same worktree, which git has up to 10 minutes to create,
--- checking every half second.
 local WORKTREE_WAIT = { seconds = 660, poll = 0.5 }
 
--- worktree_remove exits a script with this when the worktree has uncommitted changes, so callers
--- can tell that refusal from other errors.
 local DIRTY_EXIT = 10
 
 local SELF = shared.source_path("worktree.lua")
 
 local SETTINGS = SELF:match("^(.*)/[^/]+$") .. "/worktree.json"
 
--- A tab's label starts with Nerd Fonts' nf-oct-git_branch glyph, U+F418. Rex's Lua 5.1 has no
--- \u{} escapes, so the string spells out its UTF-8 bytes.
+-- Nerd Fonts branch glyph U+F418.
 local MARK = "\239\144\152 "
 
--- worktree.json, read once per action. Each action starts without it, so a changed file applies to
--- the next action without a reload.
+-- Rex uses the system PATH, so worktree.json can specify a different Git executable.
 local settings = nil
 
 local function setting(key)
@@ -72,7 +56,6 @@ local function directory()
   return expand(setting("directory") or DEFAULT_DIR)
 end
 
--- git's output, or an error with what it printed.
 local function git(cwd, args, timeout)
   local argv = { setting("git") or "git", "-C", cwd }
 
@@ -91,11 +74,10 @@ local function git(cwd, args, timeout)
   return trim(result.stdout)
 end
 
--- The repository's worktrees, main checkout first, with real paths.
 local function worktrees(cwd)
   local list, current = {}, nil
 
-  -- With -z, each field ends in NUL, so a path can hold any character, even a newline.
+  -- Paths can contain newlines.
   local porcelain = git(cwd, { "worktree", "list", "--porcelain", "-z" })
   local start = 1
 
@@ -126,8 +108,6 @@ local function worktrees(cwd)
   return list
 end
 
--- The lock that creating, opening, and removing one worktree take, so they don't overlap. It's
--- named by the repository and the branch, or the path for a worktree without one.
 local function worktree_lock(main_path, name)
   return ("%s/worktree.%s.%s.lock"):format(STATE_DIR, slug(main_path), slug(name))
 end
@@ -157,10 +137,7 @@ local function base_cwd(args, ctx)
   return realpath(cwd)
 end
 
--- Finding worktrees
-
--- The worktree that args.path or args.branch names, with the repository's worktrees. A path is
--- listed from itself, so it can be in another repository.
+-- An explicit path can belong to another repository.
 local function locate(args, ctx)
   if args.path ~= nil and args.branch ~= nil then
     fail("Pass `path` or `branch`, not both.")
@@ -203,8 +180,6 @@ local function branch_exists(cwd, ref)
   return exec({ setting("git") or "git", "-C", cwd, "show-ref", "--verify", "--quiet", ref }).ok
 end
 
--- A remote branch with the same name, such as a PR's, gets a local branch that tracks it. origin
--- wins over other remotes.
 local function remote_branch(cwd, branch)
   local remotes = {}
 
@@ -221,8 +196,7 @@ local function remote_branch(cwd, branch)
   return nil
 end
 
--- Why a new worktree's path is taken: by a repository with the same name, or by a branch of this
--- one whose name makes the same folder, such as `feat/x` and `feat-x`.
+-- Repositories can share a name, and branches like feat/x and feat-x share a slug.
 local function taken(path, main_path)
   local program = setting("git") or "git"
   local args = { "rev-parse", "--path-format=absolute", "--git-common-dir" }
@@ -270,7 +244,7 @@ local function create(list, cwd, branch, base)
     if tracked then
       git(main.path, { "worktree", "add", "--track", "-b", branch, path, tracked }, 600)
     else
-      -- Resolved at cwd, so the default HEAD is the commit there, not the main checkout's.
+      -- Use the caller's HEAD rather than the main checkout's.
       local commit = git(cwd, { "rev-parse", "--verify", (base or "HEAD") .. "^{commit}" })
 
       git(main.path, { "worktree", "add", "-b", branch, path, commit }, 600)
@@ -280,8 +254,7 @@ local function create(list, cwd, branch, base)
   return { path = realpath(path), branch = branch, main = false }
 end
 
--- Switches the app to a tab in another session, which needs a client, and from the CLI, Remote
--- Control. rex.client.queue raises when it can't, so its error gets what was opened.
+-- Switching sessions from the CLI requires Remote Control even if the tab opened.
 local function select(session_id, window_id, from_session)
   if session_id == from_session then
     return
@@ -304,14 +277,13 @@ local function pane(worktree, args)
 
   if args.command ~= nil then
     options.command = args.command
-    -- Applies the user's shell setup, such as direnv, to the command.
+    -- Start an interactive shell so hooks like direnv run.
     options.interactive = true
   end
 
   return { block = { flavor = SHELL, label = args.label, options = options } }
 end
 
--- The tab of path to use: one in session_id if there is one, else any.
 local function tab_for(tabs, path, session_id)
   local tab = nil
 
@@ -324,9 +296,7 @@ local function tab_for(tabs, path, session_id)
   return tab
 end
 
--- Splits like pi's rex_start: right when both halves keep 100 columns, down when they keep 15 rows.
--- That needs the tab's real size, which only a session the user sees has, so it's measured only in
--- the caller's session. A session no app shows reports 80x24, so a tab there splits right.
+-- Only trust sizes in the caller's session. Hidden sessions report 80x24.
 local function split_direction(tab, from_session)
   if tab.session_id ~= from_session or tab.focused_block_id == nil then
     return "horizontal"
@@ -356,8 +326,7 @@ local function split_direction(tab, from_session)
   )
 end
 
--- Opens a pane in the worktree's open tab, or focuses it, or opens a new tab. The state is locked
--- meanwhile, so two calls don't both open a tab.
+-- Hold the state lock through tab creation to prevent duplicates.
 local function show(worktree, args, session_id, from_session)
   return with_state(function(state)
     local tabs, pruned = open_tabs(state, viewer())
@@ -366,7 +335,6 @@ local function show(worktree, args, session_id, from_session)
     if tab ~= nil then
       local shown = { session_id = tab.session_id, window_id = tab.window_id, tab = "existing" }
 
-      -- A command gets its own pane in the tab.
       if args.command ~= nil then
         shown.block_id = in_session("session.new_split", {
           session_id = tab.session_id,
@@ -407,10 +375,6 @@ local function show(worktree, args, session_id, from_session)
   end)
 end
 
--- Actions
-
--- fzf over the repository's worktrees, in a floating pane. Enter opens one, a query that matches
--- none makes a branch of that name, and ctrl-x removes one.
 local PICKER = [[
 self=$1
 cd "$2" || exit 1
@@ -447,20 +411,17 @@ local function pick(ctx, args)
 end
 
 local function open(ctx, args)
-  -- The command palette passes no arguments, so it gets the picker. Only scripts have rex.after, so
-  -- a script, such as an agent's call, still has to name the worktree.
+  -- The palette passes no arguments. Only scripts have rex.after.
   if args.branch == nil and args.path == nil and rex.after == nil then
     return pick(ctx, args)
   end
 
-  -- Resolve the session and worktree first, so a bad argument fails before git creates anything.
   local from_session = context(ctx)
   local session_id = resolve_session(args.session, from_session)
   local worktree, list, cwd = locate(args, ctx)
   local name = args.branch or worktree.branch or worktree.path
 
-  -- Another call can create or remove the worktree meanwhile, so it's looked up again under its
-  -- lock.
+  -- The worktree can change while we wait for the lock.
   local shown = with_lock(worktree_lock(list[1].path, name), WORKTREE_WAIT, function()
     local found, again = locate(args, ctx)
     local created = found == nil
@@ -493,7 +454,6 @@ local function open(ctx, args)
   return shown
 end
 
--- A script exits with DIRTY_EXIT. An action from the configuration can only fail.
 local function refuse_dirty(path)
   local message = ("%s has uncommitted changes. Commit them, or pass `force` to discard them."):format(tildify(path))
 
@@ -505,8 +465,6 @@ local function refuse_dirty(path)
   rex.stop(DIRTY_EXIT)
 end
 
--- Refuses when the caller runs in one of the worktree's tabs or directories, since removing the
--- worktree would end it.
 local function guard_caller(ctx, worktree, own)
   local session_id, block_id = context(ctx)
 
@@ -537,14 +495,13 @@ local function guard_caller(ctx, worktree, own)
     )
   end
 
-  -- worktree.path has symlinks resolved, and a directory a shell reported may not.
+  -- The shell may report a symlink.
   if within(cwd, worktree.path) or (exists(cwd) and within(realpath(cwd), worktree.path)) then
     fail(("You run in %s, so removing it would remove your own directory."):format(tildify(cwd)))
   end
 end
 
--- Closes tabs, the caller's own last, since closing it ends the call. Returns why each tab that
--- didn't close failed.
+-- Close the caller's tab last because closing it ends the script.
 local function close_tabs(tabs, own)
   local ordered, last = {}, nil
 
@@ -605,11 +562,10 @@ local function remove_locked(ctx, args)
 
   remove_args[#remove_args + 1] = worktree.path
 
-  -- Removed before its tabs close, since the caller can be in one of them, as the picker is.
+  -- Remove the worktree before closing tabs because the picker may run in one.
   git(list[1].path, remove_args, 120)
 
-  -- A tab that closes leaves the state the next time it's read, and one that doesn't keeps its
-  -- entry.
+  -- Let open_tabs prune closed tabs so failed closes keep their entries.
   local closing = with_state(function(state)
     local all, pruned = open_tabs(state, viewer())
     local tabs = all[worktree.path] or {}
@@ -630,7 +586,6 @@ local function remove_locked(ctx, args)
   return { path = worktree.path, branch = worktree.branch, closed_tabs = closing.count }
 end
 
--- Looks the worktree up again under its lock, since another call can remove or recreate it.
 local function remove(ctx, args)
   local worktree, list = locate(args, ctx)
 
@@ -644,7 +599,7 @@ local function remove(ctx, args)
     return remove_locked(ctx, args)
   end)
 
-  -- Refused only now, since rex.stop ends the script without letting with_lock release the lock.
+  -- Release the lock first because rex.stop skips cleanup.
   if removed.dirty ~= nil then
     refuse_dirty(removed.dirty)
   end
@@ -673,7 +628,6 @@ local function list_worktrees(ctx, args)
   return { worktrees = rows }
 end
 
--- The worktree whose tab is the active one.
 local function current(ctx)
   local session_id, block_id = context(ctx)
   local window = window_of_block(viewer()(session_id), block_id)
@@ -686,7 +640,7 @@ local function current(ctx)
   return entry
 end
 
--- An action's run function, with worktree.json read afresh.
+-- Pick up changes to worktree.json without reloading Rex.
 local function fresh(run)
   return function(ctx, args)
     settings = nil
@@ -714,8 +668,7 @@ rex.action({
   run = fresh(open),
 })
 
--- These add nothing to the picker in the command palette, and Rex can't hide an action there, so
--- only scripts define them.
+-- Register these only in scripts because Rex can't hide actions in the palette.
 if rex.after ~= nil then
   rex.action({
     name = "worktree_remove",

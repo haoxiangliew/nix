@@ -120,7 +120,6 @@ export function name(node: AnyNode): string {
   return node.name;
 }
 
-// Only a string equals its own String().
 export function stringLiteral(node: AnyNode): string | undefined {
   if (node.type !== "Literal") {
     return undefined;
@@ -135,7 +134,6 @@ export function text(node: AnyNode): string {
   return stringLiteral(node) ?? unsupported("string syntax");
 }
 
-// Only a number other than NaN equals its own Number().
 export function numeric(node: AnyNode): number {
   if (node.type !== "Literal" || Number(node.value) !== node.value) {
     return unsupported("number syntax");
@@ -168,7 +166,6 @@ function nestedBody(node: AnyNode): boolean {
   return isFunction(node) || node.type === "ClassDeclaration" || node.type === "ClassExpression";
 }
 
-// Metadata fields never hold nodes, so they need no filtering.
 export function childNodes(node: AnyNode): AnyNode[] {
   const values: Field[] = Object.values(node);
   const result: AnyNode[] = [];
@@ -210,7 +207,7 @@ export function* walk(root: AnyNode): Generator<AnyNode> {
   yield* descendants(root, false);
 }
 
-// Skips nested functions and classes, which can reuse names.
+// Nested scopes can reuse names.
 export function* scope(root: AnyNode): Generator<AnyNode> {
   yield* descendants(root, true);
 }
@@ -234,7 +231,7 @@ export function functions(root: AnyNode): FunctionNode[] {
 }
 
 function propertyKey(node: Property | SpreadElement): string {
-  // A spread or computed key could replace any static property.
+  // A spread or computed key can override any static property.
   if (node.type !== "Property" || node.computed) {
     return unsupported("object property syntax");
   }
@@ -249,7 +246,6 @@ function propertyKey(node: Property | SpreadElement): string {
     return unsupported("object property key");
   }
 
-  // The grammar allows only string, number, and bigint literal keys.
   return String(key.value);
 }
 
@@ -262,7 +258,7 @@ function propertyValue(node: Property | SpreadElement, key: string): Expression[
     return unsupported("object property value");
   }
 
-  // A non-shorthand __proto__ key sets the prototype instead of defining a property.
+  // A non-shorthand __proto__ key sets the prototype.
   if (key === "__proto__" && !node.shorthand) {
     return unsupported("object prototype initializer");
   }
@@ -305,7 +301,7 @@ function placeholder(actual: Field, expected: Identifier, captures: Captures): b
   const bound = captures.get(key);
 
   if (bound) {
-    // Compare exactly. The captured node is not a pattern.
+    // Captured nodes must match literally.
     return equivalent(actual, bound);
   }
 
@@ -324,7 +320,7 @@ function declarationKind(left: Composite, right: Composite): boolean {
     return false;
   }
 
-  // A let or var pattern matches any kind. A const pattern matches only const.
+  // Only const patterns require the same declaration kind.
   return ["let", "var"].includes(right.kind) && ["let", "var", "const"].includes(left.kind);
 }
 
@@ -405,7 +401,7 @@ function pattern(code: string): AnyNode {
   return node;
 }
 
-// $identifiers in patterns capture AST nodes, not source text. Repeated captures must agree.
+// Repeated $names must capture matching nodes, not matching source text.
 export function match(
   node: AnyNode,
   code: string,
@@ -420,7 +416,7 @@ interface LexicalScope {
   parent?: LexicalScope;
   functionScope: boolean;
   dynamic?: boolean;
-  // null marks a name declared more than once.
+  // A null binding marks duplicate declarations.
   bindings: Map<string, Identifier | null>;
 }
 
@@ -623,10 +619,10 @@ class Bindings {
   }
 
   private visitParts(node: AnyNode, outer: LexicalScope, current: LexicalScope): void {
-    // Body vars must not shadow references in default parameter initializers.
+    // Default parameters cannot see variables declared in the body.
     const body = isFunction(node) ? node.body : undefined;
     const bodyScope = body ? lexicalScope(current, true) : current;
-    // The switch's discriminant is outside the cases' lexical environment.
+    // The switch expression runs outside the scope of its cases.
     const discriminant = node.type === "SwitchStatement" ? node.discriminant : undefined;
 
     for (const part of childNodes(node)) {
@@ -905,7 +901,6 @@ export class JavaScript {
   private readonly bindings = new WeakMap<Program, Bindings>();
   private readonly exports = new WeakMap<Program, ModuleExports>();
 
-  // readStandaloneGraph has validated the modules.
   constructor(modules: readonly BunModule[]) {
     this.files = new Map(modules.map((file) => [file.path, file]));
   }
@@ -1007,7 +1002,6 @@ export class JavaScript {
     const exported = { path: this.modulePath(module), names, check };
     const needles = this.needles([exported.path]);
 
-    // Keep importer parses so the caller's query doesn't parse them again.
     for (const file of this.files.values()) {
       if (contains(file, needles) && this.exposes(this.embedded(file), exported)) {
         return false;
@@ -1029,8 +1023,7 @@ export class JavaScript {
     );
   }
 
-  // Bun uses literal bundled paths. Any other mention of the path, such as require(), can load
-  // the whole module.
+  // A dynamic reference can load the whole module.
   private exposes(root: Program, exported: ExportedBinding): boolean {
     const sources = new Set<AnyNode>();
 
@@ -1112,7 +1105,6 @@ export class JavaScript {
     return result;
   }
 
-  // Resolves a string literal declared locally or behind one static import.
   stringConstant(module: Program, node: AnyNode): { module: Program; value: string } | undefined {
     const defined = this.definedBinding(module, node);
 
@@ -1208,7 +1200,7 @@ export class JavaScript {
     const path = this.modulePath(target.module);
     const exports = this.exportNames(target.module, declaredFunction(target).id);
 
-    // The token scan only filters modules. Callers still check the parsed imports and exports.
+    // The token scan only narrows the search. Verify imports and exports in the syntax tree.
     const modules: Program[] = [];
 
     for (const file of this.files.values()) {
@@ -1224,7 +1216,6 @@ export class JavaScript {
     return this.selectGroups([markers], select);
   }
 
-  // Query groups that match the same module share one parse.
   selectGroups<T>(
     groups: string[][],
     select: (module: Program, matched: readonly boolean[]) => T[],

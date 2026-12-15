@@ -4,8 +4,7 @@ import type { CatalogModel } from "./fetch.ts";
 
 import { piAnthropicProvider } from "../pi-provider.ts";
 
-// Fable is Mythos with added safety measures, so pi's Fable entry describes Mythos except for the
-// fields the catalog sets.
+// Use Fable's defaults for Mythos fields missing from the catalog.
 function twinId(id: string): string | undefined {
   return id.startsWith("claude-mythos-")
     ? id.replace("claude-mythos-", "claude-fable-")
@@ -49,7 +48,6 @@ function additions(base: readonly Model<Api>[], catalog: readonly CatalogModel[]
   });
 }
 
-/** pi's Anthropic models, plus the models the catalog adds, with catalog badges in their names. */
 function catalogModels(
   base: readonly Model<Api>[],
   catalog: readonly CatalogModel[],
@@ -68,11 +66,7 @@ export function catalogBadge(
   return catalog?.find((entry) => entry.id === id)?.badge;
 }
 
-/**
- * pi's built-in Anthropic provider with the catalog's models, or undefined if the catalog adds or
- * labels no model. Registering it replaces the built-in provider, so pi stops applying pi.dev's
- * catalog updates to Anthropic models.
- */
+// Registering a replacement provider stops pi.dev updates for Anthropic models.
 export function catalogProvider(catalog: readonly CatalogModel[]): Provider | undefined {
   const base = piAnthropicProvider;
   const builtIn = base.getModels();

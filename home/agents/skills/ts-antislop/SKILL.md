@@ -1,9 +1,11 @@
 ---
 name: ts-antislop
-description: make sure the code has nothing the rules in https://github.com/dmmulroy/anti-slop reject
+description: Ensure the code passes the rules in https://github.com/dmmulroy/anti-slop
 disable-model-invocation: true
 ---
 
-make sure the code has nothing the rules in https://github.com/dmmulroy/anti-slop reject
+Ensure the code passes the rules in https://github.com/dmmulroy/anti-slop. Do not install anti-slop in this repository.
 
-if the repo already has anti-slop in its lint setup, run the repo's lint. otherwise keep one clone of anti-slop at `$TMPDIR/anti-slop` and run its rules from there. if the clone already exists, reuse it and update it with `git pull` instead of cloning again. do not install it in this repo
+If the repository's lint setup includes anti-slop, run the repository's lint command.
+
+Otherwise, keep one clone at `$TMPDIR/anti-slop`. If it exists, reuse it and update it with `git pull`. Run the rules from that clone.

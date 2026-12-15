@@ -12,25 +12,24 @@ let
     haoxiangliew@gmail.com ${signingPublicKey}
   '';
 
-  # Another machine's rex-forward connects this socket to its 1Password.
+  # Rex forwards this socket to 1Password on another machine.
   rexAgentPath = ".ssh/rex-agent.sock";
   rexAgent = "${config.home.homeDirectory}/${rexAgentPath}";
   rexForward = pkgs.writeShellScriptBin "rex-forward" ''
     server=''${1:?usage: rex-forward SERVER}
-    # Rex keeps a forward in one session. Every session can use its socket.
+    # All sessions share the socket, but only one owns the forward.
     sessions=$(rex -S "$server" ls -q --short=false) || exit
     [[ -n $sessions ]] || {
       echo "rex-forward: $server has no sessions" >&2
       exit 1
     }
-    # The server expands ~ to its own home.
+    # Rex expands ~ on the server.
     exec rex -S "$server" forward new -s "''${sessions%%$'\n'*}" \
       -R ${lib.escapeShellArg "~/${rexAgentPath}:${agentSocket}"}
   '';
 
-  # Exits 0 if nobody here can approve a prompt, 1 if someone can, and 2 on
-  # error. On macOS, awake turns the display off when the lid closes, which
-  # locks the screen, so there is no lid check.
+  # Exit 0 if nobody can approve a prompt, 1 if someone can, or 2 on error.
+  # On macOS, awake locks the screen when the lid closes.
   nobodyAtConsole =
     if pkgs.stdenv.hostPlatform.isDarwin then
       ''
@@ -65,14 +64,11 @@ let
         exit 1
       '';
 
-  # A Rex pane's SSH_AUTH_SOCK leads to the agent that `rex forward ssh-agent`
-  # forwards, or else to the Rex server's own agent. That agent can hold other
-  # keys, so an agent has to list the signing key. A local terminal, unlike a
-  # Rex pane, means someone is here.
+  # Rex may use the server agent instead of the forwarded agent.
+  # Check for the signing key before selecting either one.
   agentChoice = pkgs.writeShellScript "ssh-agent-choice" ''
     set -o pipefail
     choice=local socket=${lib.escapeShellArg agentSocket}
-    # A killed forward doesn't answer.
     lists_key() {
       [[ -S $1 ]] &&
         listed=$(SSH_AUTH_SOCK=$1 ${lib.getExe' pkgs.coreutils "timeout"} 2 ${lib.getExe' pkgs.openssh "ssh-add"} -L 2>/dev/null) &&
@@ -87,9 +83,7 @@ let
       )
       case $? in
         0)
-          # Nobody is here to approve a local 1Password prompt. ssh asks about
-          # each agent in Match order and keeps the first it gets, so a
-          # question checks only its own agent.
+          # SSH uses the first matching agent. Check each agent separately and in order.
           if [[ ''${1-terminal} == terminal ]] && ! is_local "''${SSH_AUTH_SOCK-}" && lists_key "''${SSH_AUTH_SOCK-}"; then
             choice=terminal socket=$SSH_AUTH_SOCK
           elif [[ ''${1-forwarded} == forwarded ]] && lists_key ${lib.escapeShellArg rexAgent}; then
@@ -109,7 +103,7 @@ let
     fi
   '';
 
-  # op-ssh-sign ignores SSH_AUTH_SOCK and always asks the local 1Password.
+  # op-ssh-sign ignores SSH_AUTH_SOCK and uses local 1Password.
   agentSigner = pkgs.writeShellScript "ssh-keygen-agent" ''
     socket=$(${agentChoice}) || exit
     SSH_AUTH_SOCK=$socket exec ${lib.getExe' pkgs.openssh "ssh-keygen"} "$@"
@@ -125,8 +119,7 @@ in
   config = {
     home.packages = lib.optional pkgs.stdenv.hostPlatform.isDarwin rexForward;
 
-    # `rex forward ssh-agent` reaches a pane through the SSH_AUTH_SOCK Rex gives
-    # it, so a Rex pane keeps that socket.
+    # Rex sets SSH_AUTH_SOCK for forwarded agents.
     home.sessionVariablesExtra = ''
       if [ -z "''${REX_BLOCK:-}" ]; then
         export SSH_AUTH_SOCK=${lib.escapeShellArg agentSocket}
@@ -150,7 +143,7 @@ in
             header = "Match exec \"${agentChoice} local\"";
             IdentityAgent = "\"${agentSocket}\"";
           };
-          # A failed check leaves ssh with no agent instead of the wrong one.
+          # Do not select an unverified agent.
           "*".IdentityAgent = "none";
         };
       };

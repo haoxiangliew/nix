@@ -1,9 +1,6 @@
 # shellcheck shell=bash
 
-# A captive portal has to hijack DNS to send you to its sign-in page, and it
-# cannot hijack DNS-over-TLS. The TLS handshake fails instead, so nothing
-# resolves and the sign-in page never appears. Turn DNS-over-TLS off on one
-# link, sign in, then turn it back on.
+# DNS over TLS prevents the portal from redirecting the sign-in request.
 
 if [ -t 1 ]; then
 	bold=$'\e[1m'
@@ -17,13 +14,11 @@ fi
 
 for cmd in nmcli resolvectl; do
 	if ! command -v "$cmd" >/dev/null; then
-		echo "$cmd not found, this needs NetworkManager and systemd-resolved on the host" >&2
+		echo "Missing $cmd. Install NetworkManager and systemd-resolved on the host." >&2
 		exit 1
 	fi
 done
 
-# Portals are nearly always on wifi, so try the connected wifi link first.
-# Fall back to any connected link for tethering and hotel ethernet.
 link="${1:-}"
 if [ -z "$link" ]; then
 	link=$(nmcli -t -f DEVICE,TYPE,STATE device status |
@@ -34,7 +29,7 @@ if [ -z "$link" ]; then
 		awk -F: '$3 ~ /^connected/ { print $1; exit }')
 fi
 if [ -z "$link" ]; then
-	echo "no connected link, join the network first and run this again" >&2
+	echo "No active link. Connect to the network and try again." >&2
 	exit 1
 fi
 
@@ -51,8 +46,7 @@ confirm() {
 	esac
 }
 
-# An exit with DNS-over-TLS still off would leave DNS in plaintext, so the
-# revert runs on every exit path, interrupts included.
+# Restore encrypted DNS even if the user interrupts sign-in.
 dot_off=0
 restore() {
 	[ "$dot_off" -eq 1 ] || return 0
@@ -70,8 +64,8 @@ echo
 echo "${bold}captive portal sign-in${reset} on $link"
 echo "${dim}$(protocols)${reset}"
 echo
-echo "resolvectl goes through polkit, so this may ask for your password."
-echo "DNS-over-TLS goes back on before this exits, interrupts included."
+echo "Polkit may ask for your password."
+echo "The script restores DNS over TLS on exit, even after Ctrl+C."
 echo
 
 confirm "${bold}1/4${reset} turn DNS-over-TLS off on $link?" || {
@@ -87,7 +81,7 @@ resolvectl flush-caches || true
 echo "     ${dim}$(protocols)${reset}"
 
 echo
-echo "${bold}2/4${reset} asking NetworkManager to re-check connectivity"
+echo "${bold}2/4${reset} checking connectivity"
 state=$(nmcli networking connectivity check || echo unknown)
 echo "     connectivity: $state"
 case "$state" in
@@ -98,13 +92,12 @@ esac
 
 echo
 echo "${bold}3/4${reset} sign in to the portal"
-if confirm "     no sign-in window? open a plain HTTP page"; then
-	# neverssl.com uses plain HTTP and no HSTS, so the portal can redirect it. An HTTPS URL would
-	# fail certificate validation instead of showing the sign-in page.
+if confirm "     Open an HTTP page if the sign-in window is missing?"; then
+	# NeverSSL allows HTTP redirects without a certificate check.
 	xdg-open http://neverssl.com >/dev/null 2>&1 ||
 		echo "     open http://neverssl.com by hand" >&2
 fi
-read -r -p "     press enter once you have signed in " || true
+read -r -p "     Press Enter after signing in. " || true
 
 restore
 

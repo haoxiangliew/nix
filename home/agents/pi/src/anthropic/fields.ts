@@ -1,10 +1,7 @@
-// Per-request fields Claude Code derives from its conversation, in its own formats.
-
 export const toolDurationsHeader = "x-claude-code-prev-tool-durations";
 
 export const toolsUsedHeader = "x-claude-code-sandy-plover";
 
-/** Whether an `anthropic-beta` header value lists a beta whose name starts with `prefix`. */
 export function hasBeta(value: string | null | undefined, prefix: string): boolean {
   return (value ?? "").split(",").some((beta) => beta.trim().startsWith(prefix));
 }
@@ -13,7 +10,7 @@ export function isUuid(value: string): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 }
 
-// Body keys in the order the CLI writes them. Unknown keys go between the two groups.
+// Unknown keys go between these groups to preserve CLI field order.
 const leadingKeys = [
   "model",
   "messages",
@@ -29,7 +26,6 @@ const leadingKeys = [
 
 const trailingKeys = ["output_config", "speed", "thread", "diagnostics", "stream"];
 
-// The CLI lists these built-in tools after all others.
 const coreTools = new Set([
   "Bash",
   "Read",
@@ -56,7 +52,6 @@ const maxToolDurations = 32;
 
 const maxToolDurationsLength = 4096;
 
-// Fields that follow cc_prev_req in the CLI's billing header.
 const laterThanPreviousRequest = new Set([
   "cc_prompt_id",
   "cc_turn_origin",
@@ -136,7 +131,6 @@ function encodeToolsUsed(names: readonly string[]): string[] {
   return entries;
 }
 
-// Names come from toolsUsedName, so they are short ASCII.
 export function toolsUsedValue(names: readonly string[]): string {
   const ordered = [
     ...names.filter((name) => !coreTools.has(name)),

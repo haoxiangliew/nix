@@ -8,17 +8,15 @@ import { CommandError, parseOutput, runCommand, readLines } from "../lib/core/in
 
 export const HERDR_TIMEOUT_MS = 2000;
 
-// herdr agent actions that deliver input to the agent.
 const SENDS = new Set(["prompt", "send-keys"]);
 
 type Exec = Pick<ExtensionAPI, "exec">;
 
-/** A failed herdr command, with herdr's error code when it printed one. */
 export class HerdrError extends Error {
   constructor(
     message: string,
     readonly code?: string,
-    // Killed by its timeout or a cancel, so it may have run anyway.
+    // A timeout or cancellation doesn't rule out delivery.
     readonly killed = false,
     options?: ErrorOptions,
   ) {
@@ -45,7 +43,6 @@ const Pane = Type.Object({ pane_id: Type.String() });
 
 export const PaneSplit = Type.Object({ result: Type.Object({ pane: Pane }) });
 
-// herdr leaves out `agent`, or sends null, for a pane that runs none.
 export const PaneGet = Type.Object({
   result: Type.Object({
     pane: Type.Object({
@@ -56,7 +53,6 @@ export const PaneGet = Type.Object({
   }),
 });
 
-// herdr answers a wait only once a line matches, so the line is always there.
 export const OutputMatched = Type.Object({
   result: Type.Object({ matched_line: Type.String() }),
 });
@@ -69,7 +65,7 @@ export const PaneCurrent = Type.Object({
 
 export const TabCreated = Type.Object({ result: Type.Object({ root_pane: Pane }) });
 
-// herdr leaves out the branch of a detached checkout, and the workspace of one that isn't open.
+// Detached checkouts lack a branch. Closed worktrees lack a workspace.
 const Worktree = Type.Object({
   path: Type.String(),
   branch: Type.Optional(Type.Union([Type.String(), Type.Null()])),
@@ -90,7 +86,7 @@ export const WorktreeList = Type.Object({
   }),
 });
 
-// What `worktree create` and `worktree open` return. Only open reports `already_open`.
+// Only `worktree open` reports `already_open`.
 export const WorktreeOpened = Type.Object({
   result: Type.Object({
     workspace: Type.Object({ workspace_id: Type.String() }),
@@ -134,7 +130,6 @@ export async function herdr(
 ): Promise<string> {
   const call = `herdr ${args.slice(0, 2).join(" ")}`;
 
-  // Adds herdr's error code, and warns that a killed send may have reached the agent.
   try {
     return await runCommand(pi, "herdr", args, { call, timeout, signal });
   } catch (error) {
@@ -165,7 +160,7 @@ export async function herdrJson<T extends TSchema>(
   return parseOutput(schema, stdout, `herdr ${args.slice(0, 2).join(" ")}`);
 }
 
-/** Resolves once herdr confirms the subscription, so no status change is missed after that. */
+/** Resolves when herdr confirms the subscription. */
 export function subscribe(
   path: string,
   pane: string,
@@ -199,7 +194,7 @@ export function subscribe(
     socket.on("error", fail);
     socket.on("connect", () => socket.write(`${JSON.stringify(request)}\n`));
 
-    // Destroying the socket clears its timeout, so a close before the reply has to reject.
+    // Reject on early close because destroying the socket clears its timeout.
     socket.on("close", () => reject(new Error("herdr closed the socket before confirming")));
 
     readLines(

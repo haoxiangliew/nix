@@ -1,14 +1,3 @@
--- Returns every terminal pane in every Rex session, for pi's rex extension, over one connection.
--- pi runs it from its own pane, so rex.session_id is the session that holds that pane:
---   rex do -s BLOCK -b BLOCK ~/.config/rex/panes.lua --args '{"agents":true}'
---
--- With `agents`, each session also has its tabs in order, and each pane its program status
--- records, its foreground process, and the directory its shell reported with OSC 7.
---
--- Other blocks, such as `rex forward` tunnels, have none of a terminal's methods. A session or
--- pane that closes meanwhile is left out. Rex encodes an empty table as an object, so empty lists
--- are left out.
-
 local shared = require("lib.shared")
 
 local TERMINAL, call, terminal = shared.TERMINAL, shared.call, shared.terminal
@@ -16,6 +5,7 @@ local processes, session_result = shared.processes, shared.session_result
 
 local args = rex.args or {}
 
+-- Omit empty lists because Rex encodes empty tables as JSON objects.
 local function list(items)
   if items == nil or #items == 0 then
     return nil
@@ -24,7 +14,6 @@ local function list(items)
   return items
 end
 
--- Returns false when the pane is gone.
 local function add_status(session_id, pane)
   local status = terminal(session_id, pane.block_id, "program_status")
   local process = status and processes(session_id, pane.block_id)

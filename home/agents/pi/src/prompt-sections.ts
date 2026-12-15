@@ -1,8 +1,5 @@
-/**
- * When an extension forces a system prompt that extends pi's own, this restores pi's prompt and
- * moves the appended text into a prompt section. A forced prompt makes pi resend the whole prompt
- * and tool list on every change, which misses the prompt cache. No settings.
- */
+// Forcing the system prompt invalidates the cached prompt and tool list.
+// Keep appended instructions in a separate section.
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
@@ -19,7 +16,6 @@ export default function (pi: ExtensionAPI) {
 
     delete options.forceSystemPrompt;
 
-    // With forceSystemPrompt deleted, this getter builds pi's own prompt.
     const prompt = event.systemPrompt;
 
     if (forced === prompt) {

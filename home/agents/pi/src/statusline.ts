@@ -1,9 +1,3 @@
-/**
- * Replaces pi's footer with a line of segments, plus a line of other extensions' statuses when
- * there are any. With invalid settings, pi keeps its own footer.
- * The `statusline` key in settings.json configures it.
- */
-
 import type { Usage } from "@earendil-works/pi-ai";
 import type {
   ContextUsage,
@@ -45,7 +39,7 @@ const Config = Type.Object(
 
 type Segment = (typeof SEGMENTS)[number];
 
-// Statuses that segments show. They stay off the second line even when their segment is left out.
+// Omitting a segment must also hide its status on the second line.
 const SEGMENT_STATUSES = new Set(["talk", "auto-mode", "fast", "cvp"]);
 
 type Config = Static<typeof Config>;
@@ -55,11 +49,10 @@ interface Speed {
   tokensPerSecond?: number;
 }
 
-// Tokens since the last user message. Input includes cached tokens, so it grows with each request.
+// Input counts include cached tokens on every request.
 interface Totals {
   input: number;
   output: number;
-  // Anthropic reports output tokens only when the reply ends.
   estimated: boolean;
 }
 
@@ -71,7 +64,6 @@ function isModelOutput(event: MessageUpdateEvent): boolean {
   return OUTPUT.has(update.type) && "delta" in update && update.delta.length > 0;
 }
 
-// Same cleanup as pi's footer, so a status can't break the line.
 function sanitizeStatus(text: string): string {
   return text
     .replace(/[\r\n\t]/g, " ")
@@ -113,7 +105,6 @@ function formatContext(usage: ContextUsage, theme: Theme): string {
   return theme.fg(contextColor(percent), `${shown}/${formatTokens(usage.contextWindow)}`);
 }
 
-// Counts the same entries as pi's built-in footer.
 const COSTED_ENTRIES = new Set(["usage", "compaction", "branch_summary"]);
 
 function messageCost(entry: Extract<SessionEntry, { type: "message" }>): number {
@@ -136,7 +127,7 @@ function entryCost(entry: SessionEntry): number {
   return COSTED_ENTRIES.has(entry.type) && "usage" in entry ? (entry.usage?.cost.total ?? 0) : 0;
 }
 
-// The built-in footer treats kimi-coding as a subscription despite its API key.
+// Pi treats kimi-coding as a subscription despite its API key.
 function isSubscription(ctx: ExtensionContext): boolean {
   const { model, modelRegistry } = ctx;
 
@@ -151,8 +142,7 @@ function isSubscription(ctx: ExtensionContext): boolean {
   );
 }
 
-// The footer renders on every frame. Each new entry moves the leaf, so the sum only changes with
-// the session or the leaf.
+// The footer redraws every frame. Recount only when the session or leaf changes.
 function trackCost(): (ctx: ExtensionContext) => number {
   let cached: { sessionId: string; leafId: string | null; cost: number } | undefined;
 
@@ -235,7 +225,7 @@ function trackSpeed(pi: ExtensionAPI, onChange: () => void): Speed {
     const seconds = (Date.now() - firstToken) / 1000;
     const failed = stopReason === "error" || stopReason === "aborted";
 
-    // A reply that arrives in one burst gives no usable rate.
+    // A single chunk gives no usable rate.
     if (!failed && usage.output > 0 && seconds >= 0.25) {
       speed.tokensPerSecond = usage.output / seconds;
     }
@@ -309,7 +299,7 @@ export default function (pi: ExtensionAPI) {
   const plans = trackPlans(() => requestRender?.());
   let showsCost = false;
 
-  // Only the TUI draws the footer. A lookup can refresh a login over the network.
+  // Skip network lookups outside the terminal UI.
   const loadPlan = (ctx: ExtensionContext) => {
     if (showsCost && ctx.mode === "tui" && !offline() && isSubscription(ctx)) {
       plans.load(ctx);

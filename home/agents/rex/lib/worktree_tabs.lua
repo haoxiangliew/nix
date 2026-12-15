@@ -1,15 +1,12 @@
--- The state file that maps each worktree tab to its worktree, which worktree.lua writes. pi's
--- rex_agents reads it too, to show which tabs are worktree tabs.
-
 local shared = require("lib.shared")
 
 local fail, tildify, read_json = shared.fail, shared.tildify, shared.read_json
 local write_json, with_lock = shared.write_json, shared.with_lock
 local window_in = shared.window_in
 
+-- Pi's rex_agents also reads this file to identify worktree tabs.
 local STATE = shared.STATE_DIR .. "/worktrees.json"
 
--- How long a call waits for another to finish with the state file, checking every 50 ms.
 local STATE_WAIT = { seconds = 10, poll = 0.05 }
 
 local function load_state()
@@ -22,8 +19,6 @@ local function load_state()
   return state
 end
 
--- Runs fn(state) while no other call can change the state file, and saves the state when fn
--- returns true as its second value.
 local function with_state(fn)
   return with_lock(STATE .. ".lock", STATE_WAIT, function()
     local state = load_state()
@@ -37,8 +32,7 @@ local function with_state(fn)
   end)
 end
 
--- The open tabs of each worktree path. Windows that closed leave the state, and the second value
--- says whether any did.
+-- Even a lookup can change the state if a window has closed.
 local function open_tabs(state, view)
   local tabs, pruned = {}, false
 

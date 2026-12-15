@@ -36,7 +36,7 @@ import {
 } from "../../lib/binary/javascript/index.ts";
 import { attributionEntries } from "./attribution-fields.ts";
 
-// The builder must interpolate each group exactly once, even if it evaluates to "".
+// Empty groups still count as interpolations.
 const requiredOptionalGroups = [
   ["cch"],
   ["cc_workload"],
@@ -51,8 +51,7 @@ const requiredOptionalFields = requiredOptionalGroups.flat();
 
 const protectedFields = ["cc_version", "cc_entrypoint", "cc_gateway", ...requiredOptionalFields];
 
-// Matches by name only, so shadowed names stay in. functionBridges and functionFlows check the
-// real references.
+// Name matches include shadowed bindings. Check references later.
 function relatedFunctions(
   js: JavaScript,
   module: Program,
@@ -156,7 +155,7 @@ function suffix(node: AnyNode): string[] {
   const value = node.consequent;
   const literals = value.type === "TemplateLiteral" ? value.quasis.map(cooked) : [text(value)];
 
-  // NUL marks each interpolated value in the join below.
+  // NUL stands for an interpolated value.
   if (literals.some((literal) => literal.includes("\0"))) {
     throw new Error("Claude CLI attribution literal changed. Request blocked.");
   }

@@ -1,10 +1,3 @@
-/**
- * Notifies when pi waits on a prompt or finishes a run, and reports prompts to herdr and Rex as
- * blocked. herdr shows a turn that ends on a question as done, so this tells the agent to ask with
- * ask_user_question. It reports a run that ends while background work is pending to Rex as
- * working, not done. The `attention` key in settings.json configures it.
- */
-
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { SubagentsService } from "@gotgenes/pi-subagents";
 
@@ -18,7 +11,6 @@ import { loadOrReport } from "./lib/core/index.ts";
 const Config = Type.Object(
   {
     title: Type.String({ minLength: 1, default: "pi" }),
-    // Matches herdr's ui.toast.delay_seconds.
     delayMs: Type.Integer({ minimum: 0, default: 1000 }),
   },
   { additionalProperties: false, default: {} },
@@ -30,58 +22,46 @@ const HERDR_TIMEOUT_MS = 2000;
 
 const ASK_TOOL = "ask_user_question";
 
-const ASK_RULE = `Use ${ASK_TOOL} only for a choice the user hasn't made and you can't make yourself. Explain the options in your message and say which one you recommend before you ask. Show drafts and diffs in your message and end your turn, instead of asking whether to apply them. Don't end your turn with a question in chat.`;
+const ASK_RULE = `Use ${ASK_TOOL} only for unresolved choices you cannot make yourself. Explain the options and recommend one before asking. Show drafts and diffs in chat, then stop. Do not ask whether to apply them or end a turn with a question in chat.`;
 
 const paneId = multiplexer === "herdr" ? process.env.HERDR_PANE_ID : undefined;
 
-// pi reports its state to Rex with OSC 7501, but shows a ctx.ui.custom() dialog as working. While
-// one is open, this reports pi as blocked in place of pi's own reports. When it closes, this writes
-// pi's latest report again, since pi only reports changes.
-//
-// pi also reports done while work that starts the next run is pending, which pending-work.ts
-// counts. An agent that watches this one would take that for the end of the task, so this reports
-// working in place of that done, until the work ends or a run starts. It reports only after pi
-// has, so pi's support check and PI_PROGRAM_STATUS still apply.
+// Pi reports open dialogs as working and pending background work as done.
+// Override OSC 7501 only after pi starts reporting. Restore the last report when the override ends.
 const reportsStatus = multiplexer === "rex";
 
-// How pi's reports on its own record start. They have no `id`.
+// Pi's own reports omit `id`.
 const REPORT_PREFIX = "\u001B]7501;state=";
 
-// How often a session that waits on pending work checks whether the work ended without starting a
-// run, as when the user stops a task.
+// A canceled task may end without starting another run.
 const PENDING_CHECK_MS = 2000;
 
-// `ps` timeouts in a row before Rex shows the session as failed.
 const MAX_TIMED_OUT_CHECKS = 5;
 
-// pi's latest report, which this writes again when the dialog closes or the pending work ends.
 let piReport: string | undefined;
 
 let blockedReport: string | undefined;
 
-// What Rex shows in place of pi's done while the session waits on pending work.
 let pendingReport: string | undefined;
 
 let pendingTimer: ReturnType<typeof setInterval> | undefined;
 
 let timedOutChecks = 0;
 
-// The session that owns the terminal, whose pending work counts.
 let owner: { session: string; subagents: SubagentsService | undefined } | undefined;
 
-// Writes without the watch, so this extension's reports aren't taken for pi's.
+// Bypass the watcher so it cannot intercept its own reports.
 let writeRaw: ((chunk: string) => boolean) | undefined;
 
 let unwatch: (() => void) | undefined;
 
-// Sends "Ready for input" for the run that settled, unless it already did. Unset during a run.
 let notifyReady: (() => void) | undefined;
 
 function report(state: "working" | "blocked" | "error", message: string): string {
   return `${REPORT_PREFIX}${state}:app=pi:msg=${Buffer.from(message).toString("base64")}\u001B\\`;
 }
 
-// An open dialog needs the user, so it comes before pending work.
+// Dialogs take priority over pending work.
 function shownReport(): string | undefined {
   return blockedReport ?? pendingReport ?? piReport;
 }
@@ -93,7 +73,7 @@ function stopPendingChecks(): void {
   timedOutChecks = 0;
 }
 
-// The check runs on a timer and inside stdout.write, where a `ps` timeout would end pi.
+// A timeout here must not escape the timer or stdout.write.
 function currentWork(
   session: string,
   subagents: SubagentsService | undefined,
@@ -116,8 +96,7 @@ function keepChecking(): void {
   }
 }
 
-// Unknown work isn't done, so the session stays working. The failed report stands until pi's next
-// report.
+// Do not report completion when the check fails.
 function waitOnUnknown(): void {
   timedOutChecks++;
 
@@ -133,8 +112,7 @@ function waitOnUnknown(): void {
   keepChecking();
 }
 
-// Only a run that pi reports as done can wait on pending work. After Esc or an error, pi's own
-// report stands.
+// Keep the original status after cancellation or failure.
 function checkPending(): void {
   const done = piReport?.startsWith(`${REPORT_PREFIX}done`) === true;
 
@@ -164,7 +142,7 @@ function recheckPending(): void {
 
   checkPending();
 
-  // The work ended without a run, so nothing else tells the user that pi is ready.
+  // No new run will send the ready notification.
   if (waited && pendingReport === undefined) {
     notifyReady?.();
   }
@@ -176,8 +154,6 @@ function recheckPending(): void {
   }
 }
 
-// Returns the chunk to write. For one of pi's reports, that is the report of an open dialog or of
-// pending work when there is one.
 function reportFor(chunk: string | Uint8Array): string | Uint8Array {
   if (chunk instanceof Uint8Array || !chunk.startsWith(REPORT_PREFIX) || chunk.includes(":id=")) {
     return chunk;
@@ -202,7 +178,6 @@ function watchReports(): void {
 
   type Done = (error?: Error | null) => void;
 
-  // The wrapper repeats write's overloads and sends each call to the matching one.
   function watching(chunk: string | Uint8Array, done?: Done): boolean;
   function watching(chunk: string | Uint8Array, encoding?: BufferEncoding, done?: Done): boolean;
   function watching(
@@ -282,8 +257,8 @@ async function herdrJson<T>(pi: ExtensionAPI, args: string[]): Promise<T | undef
   }
 }
 
-// herdr doesn't notify for the active tab of the focused workspace. Check on every call because
-// panes move. An unknown answer counts as skipped, so pi notifies.
+// Herdr skips the focused tab. Check each time because panes move.
+// Notify locally if the focus check fails.
 async function herdrSkips(pi: ExtensionAPI, pane: string): Promise<boolean> {
   const info = await herdrJson<PaneInfo>(pi, ["pane", "get", pane]);
   const { tab_id: tab, workspace_id: workspaceId } = info?.result?.pane ?? {};
@@ -329,7 +304,6 @@ function notifyLater(
   }, config.delayMs).unref();
 }
 
-// Subagents and print or RPC runs have no one watching.
 function watched(ctx: ExtensionContext): boolean {
   return ctx.mode === "tui";
 }
@@ -337,7 +311,7 @@ function watched(ctx: ExtensionContext): boolean {
 export default function (pi: ExtensionAPI) {
   let config: Config | undefined;
   let prompt: string | undefined;
-  // Events set these because a timer can outlive ctx, which throws after the session ends.
+  // Timers can outlive the session. Accessing ctx after shutdown throws.
   let busy = false;
   let live = true;
 
@@ -348,7 +322,7 @@ export default function (pi: ExtensionAPI) {
       return;
     }
 
-    // Child sessions replace the shared subagents service, so this keeps the owner's.
+    // Child sessions replace the shared subagent service.
     owner = { session: ctx.sessionManager.getSessionId(), subagents: getSubagentsService() };
 
     if (unwatch === undefined) {
@@ -356,8 +330,7 @@ export default function (pi: ExtensionAPI) {
     }
   });
 
-  // Subagents start and end their own sessions without a UI, and share this module with the session
-  // that owns the terminal, so only that session watches pi's reports.
+  // Only the terminal owner may intercept reports. Subagents share this module.
   pi.on("session_shutdown", async (_event, ctx) => {
     live = false;
 
@@ -389,7 +362,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("ui_prompt_start", async (event, ctx) => {
-    // An idle agent means the user opened the dialog, such as the /fast picker.
+    // An idle dialog, such as /fast, came from the user.
     if (config === undefined || !watched(ctx) || ctx.isIdle()) {
       return;
     }
@@ -422,7 +395,6 @@ export default function (pi: ExtensionAPI) {
   pi.on("agent_settled", async (event, ctx) => {
     busy = false;
 
-    // Esc means the user is already at the terminal.
     if (config === undefined || !watched(ctx) || event.aborted) {
       return;
     }
@@ -430,7 +402,7 @@ export default function (pi: ExtensionAPI) {
     const current = config;
     let notified = false;
 
-    // A session that waits on pending work isn't ready. recheckPending notifies when the work ends.
+    // recheckPending notifies when the work ends.
     const ready = (): boolean => {
       if (!live || busy || notified || pendingReport !== undefined) {
         return false;

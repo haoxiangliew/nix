@@ -375,7 +375,6 @@ function isTrue(node: AnyNode): boolean {
 }
 
 function hostOrigin(hostname: string): string {
-  // Reject paths, credentials, queries, and normalized host spellings.
   const origin = `https://${hostname}`;
   let parsed: URL;
 
@@ -500,7 +499,6 @@ function template(
     : undefined;
 }
 
-// Object spreads copy properties without exposing the original object.
 function spreadOnly(root: Program, isUse: (node: AnyNode) => boolean): boolean {
   const spreads = new Set<AnyNode>();
 
@@ -549,7 +547,7 @@ function spreadSource(node: AnyNode, local: Body, globals: Body): ObjectExpressi
 }
 
 function nonHeaderProperty(node: Property): boolean {
-  // Getters run during spreading and could mutate the source object.
+  // Getters can mutate the source during a spread.
   if (node.computed || node.kind !== "init") {
     return false;
   }

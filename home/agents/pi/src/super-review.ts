@@ -1,9 +1,5 @@
-/**
- * Adds adversary reviewers to pi-review's /review. The session's model runs the rounds and
- * collects each result with get_subagent_result. The pi-subagents service can't collect a result,
- * so if this extension ran the rounds, pi-subagents would post each one and start an extra turn.
- * The `superReview` key in settings.json configures it.
- */
+// The session model must collect the results. Otherwise pi-subagents posts each result
+// as a separate turn.
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { SubagentsService } from "@gotgenes/pi-subagents";
@@ -19,7 +15,6 @@ import { loadOrReport, saveSetting } from "./lib/core/index.ts";
 const Adversary = Type.Object(
   {
     model: Type.String({ pattern: "^[^/\\s]+/\\S+$" }),
-    // If unset, the adversary uses the session's thinking level.
     thinking: Type.Optional(Type.Enum(["off", "minimal", "low", "medium", "high", "xhigh", "max"])),
   },
   { additionalProperties: false },
@@ -29,11 +24,10 @@ type Adversary = Static<typeof Adversary>;
 
 const Config = Type.Object(
   {
-    // Keyed by the session model's provider. ctrl+s in the custom picker sets it.
     adversaries: Type.Record(Type.String(), Type.Array(Adversary, { minItems: 1 }), {
       default: {},
     }),
-    // The round limit is this times the number of adversaries, not counting the sign-off.
+    // The limit excludes final sign-off.
     rounds: Type.Integer({ minimum: 1, default: 3 }),
   },
   { additionalProperties: false, default: {} },
@@ -41,17 +35,14 @@ const Config = Type.Object(
 
 type Config = Static<typeof Config>;
 
-// For each session provider, the menu suggests the first of these models that has credentials.
 const SUGGESTED_MODELS = new Map<string, string[]>([
   ["anthropic", ["openai-codex/gpt-6.3-astra", "openai/gpt-6.3-astra"]],
   ["openai", ["anthropic/claude-fable-5-2"]],
   ["openai-codex", ["anthropic/claude-fable-5-2"]],
 ]);
 
-// patches/pi-review.patch emits each review prompt on this channel before sending it.
 const REVIEW_PROMPT_EVENT = "review:prompt";
 
-// freshSession is true if the user picked "Empty branch" in pi-review's "Start review in:" dialog.
 const ReviewPrompt = Type.Object({ prompt: Type.String(), freshSession: Type.Boolean() });
 
 const NO_ADVERSARY = "No adversary";
@@ -62,18 +53,18 @@ const CONTEXT_TYPE = "super-review";
 
 function rules(limit: number): string {
   return `- Judge each finding by what the review instructions say to flag.
-- For each open finding, reply with exactly one of: accept, withdraw, or reject with a file:line and the concrete reason the instructions wouldn't flag it. Settle priorities the same way, using the instructions' priority levels.
-- A rejection without a file:line and a concrete reason counts as accept.
-- A finding counts as agreed once every reviewer accepts it.
-- After ${limit} rounds, the deadlock rule settles what's left. Drop any finding a reviewer still rejects. A priority still in dispute becomes the least severe one any reviewer holds, because no one proved a higher one.`;
+- Reply to each open finding with exactly one decision: accept, withdraw, or reject. For reject, cite file:line and explain why the review instructions exclude it. Without both, the rejection counts as acceptance.
+- Apply the same rules to priorities. Use the priority levels in the review instructions.
+- Agreement requires every reviewer to accept the finding.
+- After ${limit} rounds, apply the deadlock rule. Drop findings any reviewer still rejects. Use the least severe proposed priority for unresolved ratings.`;
 }
 
 function adversaryBriefing(others: number, limit: number): string {
-  return `${others === 1 ? "Another model" : `${others} other models`} ran the same review. Below are the findings you didn't raise, each with who raised it. Settle every finding with them by these rules:
+  return `${others === 1 ? "Another model" : `${others} other models`} ran the same review. The list below names the authors of findings you did not raise. Apply these rules:
 
 ${rules(limit)}
 
-Each round, reply by the rules to each open finding and priority you receive. The others check your findings at the same time, and you get their replies in the next round. At the end you get the final list and verdict. Confirm them, or name each place they misstate what you agreed to.`;
+Each round, answer every open finding and priority you receive. Reviewers work in parallel and exchange replies in the next round. Confirm the final list and verdict or identify each point that misstates your position.`;
 }
 
 const ResumeCall = Type.Object({ resume: Type.String(), prompt: Type.String() });
@@ -126,7 +117,7 @@ function pickModels(
     .getAvailable()
     .map((model) => `${model.provider}/${model.id}`);
 
-  // Saved models without credentials stay listed and checked, so only a toggle removes them.
+  // Keep unavailable models checked until the user removes them.
   const models = [...new Set([...initial, ...available])].toSorted(
     (a, b) => Number(initial.includes(b)) - Number(initial.includes(a)) || a.localeCompare(b),
   );
@@ -219,7 +210,6 @@ function pickModels(
       tui.requestRender();
     }
 
-    // The search box draws its cursor only while focused.
     return {
       render: (width: number) => container.render(width),
       invalidate: () => container.invalidate(),
@@ -241,29 +231,29 @@ function reviewerInstructions({ adversaries, reviewer, limit }: Review): string 
 
 ${subagents}
 
-Settle every finding with all of them before you print the final review, by these rules. Your first message to each subagent includes the rules automatically, so don't repeat them. The user's messages reach a subagent only while it's working, so repeat any new ones in your next message to it.
+Resolve every finding with all reviewers before publishing. The first message includes the rules automatically. Do not repeat them. Forward new user messages in your next reply because idle subagents miss them.
 
 ${rules(limit)}
 
-Each round, you and the subagents reply at the same time to the messages from the last round.
+Each round, all reviewers respond in parallel to the previous round.
 
-1. Call get_subagent_result with wait: true for each subagent to collect its review. Leave out any that failed and say so. If all failed, stop and use your own review as the final one.
-2. Compare the reviews. Two findings match only if they name the same defect at overlapping lines. A finding every reviewer raised is agreed, and every other finding is open.
-3. For each subagent, call subagent with its id as resume and run_in_background: true. In the first round, send it every open finding it didn't raise, with who raised it. After that, send it your replies and the other subagents' replies from the last round.
-4. While they work, check the code and reply by the rules to every open finding you didn't raise.
-5. Call get_subagent_result with wait: true for each subagent to collect its replies. Drop a finding once its author withdraws it.
-6. Repeat steps 3 to 5 with only what is still open. Stop after ${limit} rounds and apply the deadlock rule.
-7. Send each subagent the final list and verdict with a resume and run_in_background: true, then collect each with get_subagent_result. Fix each place that any of them says misstates what it agreed to.
-8. Print the final review in the format the review instructions ask for, with the human reviewer callouts from every review. Start it by saying it replaces your first review, and that findings missing from it were dropped. After each finding's title, say who raised it, naming ${reviewer} for yourself. For each finding or priority the deadlock rule settled, say so and give each side's position in one sentence.`;
+1. Collect each review with get_subagent_result and wait: true. Report and exclude failed reviewers. If all fail, use your own review and stop.
+2. Match findings only for the same defect on overlapping lines. Findings everyone raised count as agreed. All others remain open.
+3. Call subagent for each reviewer with resume set to its ID and run_in_background: true. First send open findings it did not raise and name their authors. In later rounds, send your replies and the other reviewers' replies.
+4. While they work, check the code and answer each open finding you did not raise.
+5. Collect replies with get_subagent_result and wait: true. Drop findings their authors withdraw.
+6. Repeat steps 3 to 5 for open issues only. Apply the deadlock rule after ${limit} rounds.
+7. Resume each reviewer with run_in_background: true. Send the final list and verdict. Collect each reply with get_subagent_result and correct any misstatement of agreement.
+8. Use the requested review format. Start by saying this review replaces the first and that any missing findings were dropped. Include the human reviewer callouts from every review. Name the author after each title. Use ${reviewer} for yourself. Mark deadlock decisions on findings and priorities. Give each side one sentence.`;
 }
 
-// If a spawn throws, stops the adversaries already started, since no review will collect them.
+// After a failed start, no review will collect the other agents.
 function spawnAll(spawn: Pending, sessionThinking: string): Spawned[] {
   const spawned: Spawned[] = [];
 
   try {
     for (const { model, thinking } of spawn.adversaries) {
-      // general-purpose with no prompt of its own copies the session's system prompt and tools.
+      // A general-purpose agent without its own prompt inherits the session prompt and tools.
       const id = spawn.service.spawn("general-purpose", spawn.prompt, {
         description: "Super review adversary",
         model,
@@ -306,7 +296,6 @@ export default function (pi: ExtensionAPI) {
       ctx,
       preset.map(({ model }) => model),
       (selected) => {
-        // An empty selection removes the saved list, so the suggested model comes back.
         saveSetting(
           `superReview/adversaries/${provider}`,
           selected.length > 0 ? withThinking(selected, preset) : undefined,
@@ -344,7 +333,7 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("session_start", async (_event, ctx) => {
     loadConfig(ctx);
-    // Child sessions replace the shared service. Keep this session's service before they start.
+    // Child sessions replace the shared service.
     service = getSubagentsService();
   });
 
@@ -374,7 +363,7 @@ export default function (pi: ExtensionAPI) {
         ? await ask(ctx, session.provider, settings.adversaries[session.provider])
         : undefined;
 
-    // If a run started while the dialog was open, pi rejects this prompt without starting a run.
+    // A run that starts during the dialog invalidates the prompt.
     if (adversaries !== undefined && ctx.isIdle()) {
       pending = {
         service,
@@ -387,8 +376,7 @@ export default function (pi: ExtensionAPI) {
     }
   });
 
-  // Spawns after pi's pre-prompt compaction and right before agent_start. From agent_start on,
-  // pi-subagents holds back results until the run settles.
+  // Start after compaction but before agent_start. Then pi-subagents holds results until the run ends.
   pi.on("before_agent_start", async (event, ctx) => {
     if (event.messageType !== "user") {
       return;
@@ -398,8 +386,7 @@ export default function (pi: ExtensionAPI) {
 
     pending = undefined;
 
-    // A rejected review prompt must not start adversaries for a later prompt. No input handler
-    // rewrites extension prompts, so the prompt arrives as sent.
+    // Do not carry a rejected review prompt into the next run.
     if (spawn === undefined || event.prompt !== spawn.prompt) {
       return;
     }
@@ -427,7 +414,7 @@ export default function (pi: ExtensionAPI) {
     }
   });
 
-  // Continue this run so the parent collects results before pi-subagents posts them.
+  // Collect results before pi-subagents posts them.
   pi.on("agent_before_settle", async (event) => {
     if (review === undefined || review.consensusStarted || event.outcome !== "completed") {
       return;
@@ -443,7 +430,6 @@ export default function (pi: ExtensionAPI) {
     };
   });
 
-  // Abort unfinished adversaries. Completed adversaries are idle, so abort does nothing.
   pi.on("agent_settled", async () => {
     const current = review;
 

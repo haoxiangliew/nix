@@ -31,7 +31,7 @@ const Bytes = Type.Codec(Type.String())
 
 const LauncherStamp = Type.Object({ path: Text, target: Text, stamp: Text });
 
-// Save only binary-derived fields. Never add account, device, or session IDs.
+// Never persist account, device or session IDs.
 const Source = Type.Object({
   launchers: Type.Array(LauncherStamp),
   executable: Text,
@@ -77,10 +77,7 @@ export interface ClaudeIdentity extends SourceIdentity {
   profile: CliProfile;
   subscriptionType: string;
   organizationId: string;
-  /**
-   * Probes the CLI's second request of a prompt on first use, then reuses the result. A failed
-   * probe keeps failing without a rerun until the flags change or pi reloads.
-   */
+  // Cache probe failures until the flags change or pi reloads.
   readTurns: (signal?: AbortSignal) => Promise<TurnFormat>;
 }
 
@@ -99,7 +96,6 @@ async function readSubscription(launcher: string) {
   try {
     status = await readClaudeAuthStatus(launcher);
   } catch (cause) {
-    // Every billing error ends the same way, so the user knows pi sent nothing.
     throw new Error(`${errorMessage(cause).trimEnd()}. Request blocked.`, { cause });
   }
 
@@ -149,7 +145,6 @@ export function probeAttribution(serialized: string, prompt: string): string {
   return body.system[0]!.text;
 }
 
-/** The cc_version suffix for a conversation whose first prompt is `text`. */
 export function requestFingerprint(
   text: string,
   identity: Fingerprint & Pick<SourceIdentity, "version">,
@@ -162,7 +157,6 @@ export function requestFingerprint(
     .slice(0, identity.digestLength);
 }
 
-/** cc_version for a conversation whose first prompt is `prompt`. */
 export function cliVersion(prompt: string, identity: SourceIdentity): string {
   return `${identity.version}.${requestFingerprint(prompt, identity)}`;
 }
@@ -173,7 +167,6 @@ const SavedSource = Type.Object({ code: Text, source: Source });
 
 const savedPath = () => billingFilePath("source-identity.json");
 
-// Edits to the scanning code invalidate saved sources.
 function scanHash(): string {
   const hash = createHash("sha256");
 
@@ -271,7 +264,7 @@ function verifyProfile(identity: SourceIdentity, profile: CliProfile): void {
 function verifyFingerprint(identity: SourceIdentity, profile: CliProfile): void {
   const attribution = probeAttribution(profile.rawBody, profile.probePrompt);
 
-  // The CLI hashes the prompt before adding system reminders, so hash the probe prompt itself.
+  // The CLI hashes the prompt before adding system reminders.
   const expected = cliVersion(profile.probePrompt, identity);
 
   if (attributionFields(attribution, identity.prefix).get("cc_version") !== expected) {
@@ -336,14 +329,14 @@ export async function readClaudeIdentity(
 
   validateSubscription?.(subscription.subscriptionType);
 
-  // Scanning a compiled CLI runs it with the stored OAuth login, so check the subscription first.
+  // The compiled CLI uses the stored OAuth login. Check the subscription before running it.
   const source = await awaitAbort(
     cached(
       sources,
       sourceKey,
       async () =>
         readSavedSource(launcher, version) ??
-        // Imported here so acorn loads only when no saved scan matches.
+        // Load Acorn only on a cache miss.
         (await import("./scan.ts")).sourceIdentity(launcher, version, model),
     ),
     signal,
@@ -351,7 +344,6 @@ export async function readClaudeIdentity(
 
   assertCliUnchanged(source);
 
-  // A change to the flags behind the probe environment captures the profiles again.
   const flags = readProbeFlags();
   const profileKey = `${source.executableStamp}:${subscription.organizationId}:${accountKey}:${model}:${flags.key}`;
 
@@ -388,7 +380,6 @@ async function captureTurns(
     signer: source.signer,
     prefix: source.prefix,
     profile,
-    // The CLI hashes the prompt before adding system reminders, as in verifyFingerprint.
     version: (prompt) => cliVersion(prompt, source),
   });
 }

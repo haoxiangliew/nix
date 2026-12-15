@@ -1,14 +1,9 @@
 import { errorMessage } from "../core/index.ts";
 
-// A split to the right leaves each half at least this many columns, or the split goes down.
 const MIN_SPLIT_COLUMNS = 100;
 
-// A split down leaves each half at least this many rows, or the pane is too small to split.
 const MIN_SPLIT_ROWS = 15;
 
-/**
- * Picks where to split a pane, pi's own unless `pane` names another, or throws when it's too small.
- */
 export function splitSide(
   columns: number,
   rows: number,
@@ -28,10 +23,6 @@ export function splitSide(
   );
 }
 
-/**
- * Runs task, and if it fails, runs cleanUp before rethrowing, as when a call leaves a pane it
- * opened. `what` names the cleanup in the error when it fails too.
- */
 export async function orCleanUp<T>(
   task: () => Promise<T>,
   cleanUp: () => Promise<void>,

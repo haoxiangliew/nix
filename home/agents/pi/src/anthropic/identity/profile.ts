@@ -17,7 +17,6 @@ const MessagesRequest = Type.Object({
   system: Type.Array(TextBlock, { minItems: 2 }),
   messages: Type.Array(Type.Object({ role: Type.String(), content: Type.Unknown() })),
   metadata: Type.Object({ user_id: Type.String() }),
-  // The first request has no earlier reply to name.
   diagnostics: Type.Optional(
     Type.Object({ previous_message_id: Type.Null() }, { additionalProperties: false }),
   ),
@@ -29,13 +28,11 @@ export interface CliProfile {
   readonly probePrompt: string;
   readonly headers: Readonly<Record<string, string>>;
   readonly identityPrompt: string;
-  /** Replace the probe's per-request fields before sending. */
   readonly attributionText: string;
-  /** Do not log or save these account, device, and session IDs. */
+  // Never log or save account, device or session IDs.
   readonly metadataUserId: Readonly<Record<string, string>>;
   readonly model: string;
   readonly rawBody: string;
-  /** The request carries `diagnostics: { previous_message_id: null }`. */
   readonly diagnostics: boolean;
 }
 
@@ -52,7 +49,6 @@ const transportHeaders = new Set([
   "accept-encoding",
 ]);
 
-// Headers yields lowercase names.
 const secretHeaderParts = [
   "auth",
   "cookie",
@@ -117,12 +113,10 @@ function captureProfile(headers: Headers, rawBody: string): CliProfile {
   });
 }
 
-/** A streamed reply from the local mock. */
 export interface MockReply {
   readonly id: string;
   readonly model: string;
   readonly stopReason: "end_turn" | "tool_use";
-  /** Events of the content blocks. */
   readonly content: readonly (readonly [string, unknown])[];
   readonly headers?: Readonly<Record<string, string>>;
 }
@@ -176,25 +170,22 @@ export function mockReply(reply: MockReply): Response {
   });
 }
 
-// Like a normal `claude --print` run, except where the local mock needs otherwise.
 function probeEnvironment(origin: string, added: Readonly<Record<string, string>>) {
   const env = { ...Bun.env };
 
   for (const name of [
-    // The profile must come from the stored claude.ai OAuth login, as pi's requests use OAuth.
+    // Use the same OAuth login as pi.
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_AUTH_TOKEN",
     "CLAUDE_CODE_OAUTH_TOKEN",
     "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
-    // May hold secrets, which the profile would save and replay.
+    // Custom headers may contain secrets.
     "ANTHROPIC_CUSTOM_HEADERS",
-    // pi talks to Anthropic's first-party API.
     "CLAUDE_CODE_USE_BEDROCK",
     "CLAUDE_CODE_USE_VERTEX",
     "CLAUDE_CODE_USE_FOUNDRY",
-    // Would log the probe's requests.
     "CLAUDE_CODE_DEBUG_LOG_FILE",
-    // The mock is plain HTTP and its requests carry the OAuth token, so no proxy may see them.
+    // The local mock uses plain HTTP. Proxies must never receive the OAuth token.
     "HTTP_PROXY",
     "HTTPS_PROXY",
     "ALL_PROXY",
@@ -210,18 +201,16 @@ function probeEnvironment(origin: string, added: Readonly<Record<string, string>
     ANTHROPIC_BASE_URL: origin,
     NO_PROXY: "127.0.0.1,localhost",
     no_proxy: "127.0.0.1,localhost",
-    // Keeps the billing header and checksum, which the CLI sends only to first-party URLs.
+    // The CLI sends billing metadata only to first-party URLs.
     _CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL: "1",
-    // --print sets this. An inherited value, such as when pi runs inside Claude Code, would change
-    // cc_entrypoint and the user agent.
+    // Let --print set the entry point. An inherited value changes the user agent.
     CLAUDE_CODE_ENTRYPOINT: "sdk-cli",
-    // Doesn't change the requests, and keeps memory files out of ~/.claude for the temp directory.
+    // Keep temporary runs out of the CLI memory directory.
     CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
     ...added,
   };
 }
 
-/** Arguments for a `claude --print` probe run that answers `prompt` with only `tools` available. */
 export function cliArguments(
   executable: string,
   model: string,
@@ -252,21 +241,16 @@ export function cliArguments(
 
 export interface LocalCliRun {
   readonly args: readonly string[];
-  /** Added to the probe environment, after probeEnvironment's own settings. */
   readonly env: Readonly<Record<string, string>>;
-  /** Prefix of the temporary directory the CLI runs in. */
   readonly tempPrefix: string;
-  /** Prepares that directory before the CLI starts. */
   readonly setup?: (cwd: string) => Promise<void>;
   readonly timeoutMs: number;
   readonly timeoutMessage: string;
-  /** The run fails with this if the CLI exits with an error or `handle` throws. */
   readonly failureMessage: string;
   readonly handle: (request: Request, cwd: string) => Promise<Response>;
 }
 
-// Runs the CLI in a temporary directory against a local mock API, so model requests stay local.
-// The CLI may still refresh its OAuth token, fetch feature flags, and send telemetry.
+// Only model requests stay local. The CLI may refresh tokens, fetch flags or send telemetry.
 export async function runLocalCli(run: LocalCliRun): Promise<void> {
   const cwd = await mkdtemp(join(tmpdir(), run.tempPrefix));
 
@@ -278,7 +262,6 @@ export async function runLocalCli(run: LocalCliRun): Promise<void> {
   }
 }
 
-// Serves only POST /v1/messages on 127.0.0.1 and runs the CLI against it until it exits.
 async function serveCli(run: LocalCliRun, cwd: string): Promise<void> {
   let handleFailed = false;
 
@@ -294,8 +277,7 @@ async function serveCli(run: LocalCliRun, cwd: string): Promise<void> {
       try {
         return await run.handle(request, cwd);
       } catch {
-        // The error may contain credentials or request data, so the run fails with
-        // failureMessage instead.
+        // Do not expose request data or credentials in errors.
         handleFailed = true;
 
         return new Response("Invalid local CLI request.", { status: 400 });

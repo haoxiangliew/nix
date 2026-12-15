@@ -32,7 +32,6 @@ const limits = {
   signerLookback: 2048,
   signerBytes: 4096,
   helperBytes: 8192,
-  // The helper scan covers the search calls and their argument setup.
   helperInstructions: 251,
   window: 65536,
 };
@@ -48,8 +47,7 @@ interface Load {
   value: bigint;
 }
 
-// Every MOV r64, imm64 in .text except the last limits.seedBytes bytes, including ones
-// inside other instructions.
+// Candidate loads can start inside another instruction.
 function immediateLoads(text: Buffer): Load[] {
   const loads: Load[] = [];
 
@@ -62,8 +60,6 @@ function immediateLoads(text: Buffer): Load[] {
   return loads;
 }
 
-// Returns offsets of imm64 loads followed, within limits.seedBytes, by imm64 loads of all
-// four lanes for one seed.
 function seedCandidates(text: Buffer): number[] {
   const loads = immediateLoads(text);
 
@@ -203,8 +199,6 @@ function findSeed(image: X64Elf): { seed: Seed; start: number } {
   return candidates[0]!;
 }
 
-// The block holds only reachable code, so it leaves out the code before the signer and the
-// functions after it.
 function signerBlock(image: X64Elf, seed: Seed, address: number): Instruction[] {
   const code = reachableCode(image, address, address + limits.signerBytes);
   requireSupported(
@@ -296,7 +290,7 @@ function leaMemory(instruction: Instruction | undefined): Memory | undefined {
     : undefined;
 }
 
-// LEA reg, [base + offset] and the next ADD base, end give where the digits go in the placeholder.
+// LEA and ADD mark the first digit and the end of the digit range.
 function checksumWrite(
   instructions: readonly Instruction[],
   lea: Instruction | undefined,
@@ -411,7 +405,6 @@ function signerCalls(image: X64Elf, instructions: readonly Instruction[], seed: 
   const slot = searches[0]!.target;
   requireSupported(slot?.kind === "slot" && image.contains(slot.address, 8));
 
-  // quoteSearchSlot checks this call.
   const quote = indirect.find(
     (call) =>
       call.instruction.address > searches.at(-1)!.instruction.address &&
@@ -438,7 +431,7 @@ function signerCalls(image: X64Elf, instructions: readonly Instruction[], seed: 
   };
 }
 
-// The long-string path searches for a single closing quote through a distinct slot.
+// Long strings use a separate slot for the closing quote.
 function quoteSearchSlot(image: X64Elf, call: Call, searchSlot: number): number {
   requireSupported(
     call.target?.kind === "slot" &&
@@ -451,7 +444,6 @@ function quoteSearchSlot(image: X64Elf, call: Call, searchSlot: number): number 
   return call.target.address;
 }
 
-// Returns how many bytes past the body marker the signer searches for the placeholder.
 function windowLimit(
   instructions: readonly Instruction[],
   searches: readonly Call[],

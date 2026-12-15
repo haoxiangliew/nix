@@ -47,7 +47,7 @@ export default function (pi: ExtensionAPI) {
 
   registerFetchWrapper("anthropic-billing", (upstream) => createRouter(shared, upstream));
 
-  // Registers the saved catalog's models now, so startup model selection and --list-models see them.
+  // Register the saved catalog before startup selection and --list-models.
   const catalogs = catalogUpdates(pi);
 
   let cli: Promise<{ path: string; version: string }> | undefined;
@@ -70,7 +70,7 @@ export default function (pi: ExtensionAPI) {
   };
 
   const discover = async (ctx: ExtensionContext) => {
-    // The model may change while identity() runs, so the refresh uses the one checked here.
+    // The selected model can change during discovery.
     const model = ctx.model;
 
     if (model?.provider !== "anthropic" || !ctx.modelRegistry.isUsingOAuth(model)) {
@@ -95,7 +95,7 @@ export default function (pi: ExtensionAPI) {
     await catalogs.refresh(ctx, model, resolved);
   };
 
-  // Startup and model switches don't wait for discovery. Requests wait for the same cached lookup.
+  // Requests share the startup lookup without delaying model selection.
   const prefetch = (ctx: ExtensionContext): void => {
     void discover(ctx).catch(() => {
       // The session ended before the error notice could show.
@@ -137,8 +137,6 @@ export default function (pi: ExtensionAPI) {
     startPrompt(session);
   });
 
-  // The CLI's per-request fields follow its agent loop. It sends one request per turn and runs tools
-  // between turns.
   pi.on("turn_start", async (_event, ctx) => {
     setSession(ctx);
     startTurn(session);

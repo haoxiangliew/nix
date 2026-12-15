@@ -1,9 +1,4 @@
-/**
- * Registers MCP servers from `.mcp.json` files in each folder from a configured root down to the
- * session's folder, as Claude Code does. Nearer files win. Untrusted projects load none. Expands
- * ${VAR} and ${VAR:-default}, since pi expands variables only in env and headers and has no
- * defaults. The `mcpAncestors` key in settings.json configures it.
- */
+// Pi expands variables only in env and headers. It does not handle defaults.
 
 import type {
   ExtensionAPI,
@@ -86,7 +81,6 @@ function folders(roots: string[], cwd: string): string[] {
 
 const VARIABLE = /\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/g;
 
-// With defaultsOnly, leaves ${VAR} for pi.
 function expand(value: string, defaultsOnly: boolean): string {
   return value.replace(VARIABLE, (match, name: string, fallback: string | undefined) => {
     const set = process.env[name];
@@ -108,7 +102,7 @@ function expand(value: string, defaultsOnly: boolean): string {
 }
 
 function expandRecord(record: Record<string, string>): Record<string, string> {
-  // A value starting with ! is a shell command, which expands its own variables.
+  // Commands starting with ! handle their own variable expansion.
   return Object.fromEntries(
     Object.entries(record).map(([key, value]) => [
       key,
@@ -117,13 +111,12 @@ function expandRecord(record: Record<string, string>): Record<string, string> {
   );
 }
 
-// Resolve relative cwd against the config file's directory, not the session's.
+// Resolve cwd relative to the config file.
 function resolveCwd(dir: string, cwd: string): string {
   return isAbsolute(cwd) || cwd.startsWith("~") ? cwd : resolve(dir, cwd);
 }
 
-// Pi picks between url and command, so keep both when both are set. Pi tells stdio and HTTP servers
-// apart by which keys exist, so leave unset fields out.
+// Pi selects the transport by key presence. Omit unset keys and let pi choose between url and command.
 function expandEntry(dir: string, entry: Entry): McpServerConfig {
   const { url, command, args, cwd, env, headers, ...rest } = entry;
   const fields: Omit<Entry, "url" | "command"> = rest;

@@ -1,12 +1,5 @@
-/**
- * /talk or shift+tab turns talk mode on and off. Talk mode blocks the write tools and adds the
- * talk prompt as a system prompt section. Bash stays available for research. Blocking calls
- * instead of removing the tools keeps the tool list the same. On models that accept system
- * messages mid-conversation, pi sends one system message per toggle and the prompt cache still
- * hits. On other models, pi folds the section into the first system prompt, so each toggle misses
- * the cache. Each branch keeps its own setting, including after /tree. --talk starts with it on.
- * The `talk` key in settings.json configures it.
- */
+// Block calls instead of removing tools so the tool list stays cached.
+// Models without mid-conversation system messages still need a new prompt on each toggle.
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
@@ -16,7 +9,6 @@ import { loadOrReport } from "./lib/core/index.ts";
 
 const Config = Type.Object(
   {
-    // Required, so talk mode stays off until it's set.
     prompt: Type.String({ minLength: 1 }),
     blockedTools: Type.Array(Type.String(), { default: ["edit", "write"] }),
   },
@@ -83,7 +75,7 @@ export default function (pi: ExtensionAPI) {
     handler: async (_args, ctx) => toggle(ctx),
   });
 
-  // Pi skips this shortcut unless keybindings.json moves app.thinking.cycle off shift+tab.
+  // Shift+Tab requires rebinding app.thinking.cycle in keybindings.json.
   pi.registerShortcut("shift+tab", {
     description: "Toggle read-only talk mode",
     handler: async (ctx) => toggle(ctx),

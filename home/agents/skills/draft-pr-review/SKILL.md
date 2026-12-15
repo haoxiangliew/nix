@@ -1,17 +1,13 @@
 ---
 name: draft-pr-review
-description: draft a pr review, do not post or push anything until explicit approval
+description: Draft a PR review. Do not post or push anything without explicit approval.
 disable-model-invocation: true
 ---
 
-draft a pr review for us here. do not post or push anything until you get my explicit approval
+Draft the PR review here. Revise it with me. Show the full draft and verdict each time. Do not post or push anything without my explicit approval.
 
-iterate with me on each draft. print the full draft and verdict each time
+Omit the top-level review body. Attach each comment to a line range in the diff. Omit line numbers from comments. Use GitHub suggested changes where useful.
 
-no top-level review body. every comment is inline on a line range in the diff. do not mention line numbers in a comment, since the range already shows them. use github suggested changes where they help
+Describe each issue without naming its source, such as a skill or lint rule. Suggest a fix, not a workaround or a lint suppression comment.
 
-if an issue comes from a specific source, like a skill or lint rule, do not name the source. describe the issue directly
-
-suggest the real fix, not workarounds or lint suppression comments
-
-write comments in all lowercase. put code, identifiers, file paths and commands in inline code, and keep their case
+Write comments in lowercase. Use inline code for code, identifiers, file paths and commands. Preserve their case.

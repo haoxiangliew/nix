@@ -1,17 +1,7 @@
-/**
- * Prices a speed change in a large session whose prompt cache is warm. Anthropic and OpenAI cache
- * a prompt for one speed, so the first request at a new speed pays for the whole context again, at
- * the new speed's price. Compacting at the old speed first reads the cache, and leaves only the
- * compacted session to pay for. The fast extension offers that choice.
- *
- * A session counts as large at `summaryFork.idle.minTokens`, as it does for idle compaction. The
- * prices are estimates. They come from pi's catalog and an estimate of the compacted session.
- */
-
 import type { Api, Model, Usage } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-import { calculateCost, getPromptCacheTtlMs } from "@earendil-works/pi-ai";
+import { calculateCost } from "@earendil-works/pi-ai";
 
 import {
   cacheAge,
@@ -25,15 +15,14 @@ import { loadSettings, piSettings } from "../lib/core/index.ts";
 // Anthropic bills a cache write that lasts this long at twice the input price.
 const LONG_CACHE_MS = 60 * 60_000;
 
-// A compaction summary takes about this many tokens. The median in past sessions was near 4,000.
+// Past summaries had a median length of about 4,000 tokens.
 const SUMMARY_TOKENS = 4000;
 
 export interface SpeedSwitch {
-  // The context the session holds now.
   tokens: number;
-  // Dollars for the first request at the new speed if the session switches as it is.
+  // Cost in dollars for the first request at the new speed.
   rewrite: number;
-  // Dollars to compact at the old speed, plus the first request at the new speed.
+  // This estimate also includes compaction at the old speed.
   compacted: number;
 }
 
@@ -51,26 +40,21 @@ function price(model: Model<Api>, part: Partial<Usage>): number {
   return calculateCost(model, usage).total;
 }
 
-// What a request pays for context the cache doesn't hold. A provider that doesn't bill cache
-// writes bills that context as input.
-function uncached(model: Model<Api>, tokens: number): number {
+function uncached(model: Model<Api>, tokens: number, ttlMs: number): number {
   if (model.cost.cacheWrite === 0) {
     return price(model, { input: tokens });
   }
 
-  const long = (getPromptCacheTtlMs(model, undefined) ?? 0) >= LONG_CACHE_MS;
+  const long = ttlMs >= LONG_CACHE_MS;
 
   return price(model, { cacheWrite: tokens, cacheWrite1h: long ? tokens : 0 });
 }
 
-// The tokens of the session's cache if it is warm and belongs to this model. A cache with no known
-// lifetime doesn't count as warm.
-function warmTokens(ctx: ExtensionContext, model: Model<Api>): number | undefined {
+function warmTokens(ctx: ExtensionContext, model: Model<Api>, ttlMs: number): number | undefined {
   const branch = ctx.sessionManager.getBranch();
   const reply = lastReplyEntry(branch);
-  const ttlMs = getPromptCacheTtlMs(model, undefined);
 
-  if (!reply || ttlMs === undefined) {
+  if (!reply) {
     return undefined;
   }
 
@@ -84,8 +68,7 @@ function warmTokens(ctx: ExtensionContext, model: Model<Api>): number | undefine
   return ctx.getContextUsage()?.tokens ?? undefined;
 }
 
-// Compaction keeps the system prompt, the tools, the most recent messages, and the summary. Pi's
-// projection has no system prompt or tools, so their size is the context minus its messages.
+// The session projection excludes tools and the system prompt. Their tokens survive compaction.
 function compactedTokens(ctx: ExtensionContext, model: Model<Api>, tokens: number): number {
   const conversation = messageTokens(ctx.sessionManager.buildSessionProjection().messages);
   const { keepRecentTokens } = piSettings(ctx).getCompactionSettings(model);
@@ -94,24 +77,20 @@ function compactedTokens(ctx: ExtensionContext, model: Model<Api>, tokens: numbe
 }
 
 export interface Speeds {
-  // The multiples of the standard rate that the old and new speeds cost.
   from: number;
   to: number;
-  // Whether the summary fork can repeat the session's last request. If it can't, as after a
-  // restart, it reads the session uncached at the standard rate.
+  // After a restart, the fork has no recorded request and pays the standard input rate.
   replays: boolean;
 }
 
-// Returns undefined if the change needs no decision, because the session is running, small, or has
-// no warm cache for this model. A session that is running switches at once, because it can't
-// compact mid-turn.
 export function speedSwitch(
   ctx: ExtensionContext,
   model: Model<Api>,
+  ttlMs: number,
   { from, to, replays }: Speeds,
 ): SpeedSwitch | undefined {
   const { minTokens } = loadSettings(SUMMARY_FORK_KEY, SummaryFork).idle;
-  const tokens = ctx.isIdle() ? warmTokens(ctx, model) : undefined;
+  const tokens = ctx.isIdle() ? warmTokens(ctx, model, ttlMs) : undefined;
 
   if (tokens === undefined || tokens < minTokens) {
     return undefined;
@@ -123,7 +102,7 @@ export function speedSwitch(
 
   return {
     tokens,
-    rewrite: to * uncached(model, tokens),
-    compacted: summary + to * uncached(model, compactedTokens(ctx, model, tokens)),
+    rewrite: to * uncached(model, tokens, ttlMs),
+    compacted: summary + to * uncached(model, compactedTokens(ctx, model, tokens), ttlMs),
   };
 }

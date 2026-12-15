@@ -3,14 +3,12 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { type Static, type TSchema } from "typebox";
 import { Value } from "typebox/value";
 
-/** A command that exited non-zero, timed out, or was cancelled. */
 export class CommandError extends Error {
   constructor(
     message: string,
     readonly stderr: string,
-    // Killed by its timeout or a cancel, so it may have run anyway.
+    // A timeout does not mean the command never ran.
     readonly killed: boolean,
-    // The exit status, unless the command was killed.
     readonly exitCode?: number,
   ) {
     super(message);
@@ -18,13 +16,12 @@ export class CommandError extends Error {
 }
 
 interface RunOptions {
-  // Names the command in errors.
   call: string;
   timeout: number;
   signal?: AbortSignal;
 }
 
-// pi.exec reports a killed process with code 0, so a kill is checked first.
+// Check for a kill first. pi.exec reports exit code 0 for killed processes.
 export async function runCommand(
   pi: Pick<ExtensionAPI, "exec">,
   command: string,
@@ -49,7 +46,6 @@ export async function runCommand(
   return result.stdout;
 }
 
-/** Parses a command's JSON output and checks it against schema. `call` names the command in errors. */
 export function parseOutput<T extends TSchema>(schema: T, stdout: string, call: string): Static<T> {
   const parsed: unknown = JSON.parse(stdout);
 

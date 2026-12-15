@@ -1,8 +1,3 @@
-/**
- * Watches agents in herdr or Rex panes and tells pi when one settles. The herdr and rex extensions
- * pass in how their multiplexer finds, prompts, and follows an agent.
- */
-
 import type {
   ExtensionAPI,
   ExtensionContext,
@@ -22,14 +17,11 @@ import { countPendingAgents } from "./pending-work.ts";
 // An agent that shows no activity in this time after a prompt may not have it.
 export const STALL_MS = 5000;
 
-// How long keys get to take effect before the tool reads the agent's state.
 export const KEYS_SETTLE_MS = 2000;
 
-// An agent can report done a moment before its next run starts, so a finish counts only after
-// this long without an event.
+// Ignore brief done states between runs.
 const SETTLE_GRACE_MS = 3000;
 
-// How often the wait after a slash command checks whether the agent started working.
 const WORK_CHECK_MS = 100;
 
 const SCREEN_LINES = 20;
@@ -64,10 +56,8 @@ export interface Backend {
   // Prefix of the multiplexer's tools, such as `rex` in rex_read.
   tools: string;
   agentOf(target: string, signal?: AbortSignal): Promise<Agent>;
-  // Whether a lookup failed because the agent exited.
   exited(error: Error): boolean;
-  // Resolves once the stream is live, so no later event is lost. onFail gets errors and the stream
-  // ending.
+  // Resolve only when the stream is live. Call onFail on error or unexpected closure.
   subscribe(
     pane: string,
     onEvent: (event: WatchEvent) => void,
@@ -86,22 +76,19 @@ interface Watch {
   active: boolean;
   // A prompt is going out, so a settled state may still be the earlier task's.
   sending: boolean;
-  // Started working again during the send, after settling, so that work is this prompt's.
+  // Work that starts after a finish during the send belongs to this prompt.
   restarted: boolean;
   // The call in progress returns the agent's state, so a message would repeat it.
   quiet: boolean;
   status: string;
   since: number;
-  // Changes each time the watch is armed, so a stall check from an earlier arm leaves a newer one
-  // alone.
+  // Each arm invalidates earlier stall checks.
   arm: number;
-  // Counts status events, so a lookup can tell whether an event came in while it ran.
+  // Detect events that arrive during a lookup.
   events: number;
-  // What pi was last told: that the agent finished, that it's blocked or failed, or that it didn't
-  // start on a prompt. The watch stays open after each, in case the agent works again.
+  // Keep the last report in case the agent resumes work.
   told: Told | undefined;
-  // Armed by work pi didn't prompt, as when a background task the agent waited on ends or the
-  // user prompts it.
+  // A background task or user prompt can restart the agent without pi.
   unprompted: boolean;
   subscription: Subscription;
 }
@@ -124,7 +111,6 @@ export function label(pane: string, name: string | undefined): string {
   return name === undefined ? `\`${pane}\`` : `\`${name}\` (\`${pane}\`)`;
 }
 
-/** Names a tool's target, an agent of the multiplexer `title` or a pane that runs none. */
 export function targetLabel(
   title: string,
   target: { kind: "agent" | "pane"; pane: string; name?: string },
@@ -187,13 +173,11 @@ function widgetLines(
   return [theme.fg("accent", `● ${title}`), ...lines].map((line) => truncateToWidth(line, width));
 }
 
-// A just-prompted agent can report idle before it gets the prompt, so a settled state counts only
-// after the agent worked.
+// An idle event may arrive before the agent receives the prompt.
 function finished({ armed, active, status }: Watch): boolean {
   return armed && (URGENT.has(status) || (active && SETTLED.has(status)));
 }
 
-/** Watches agents for one multiplexer's tools, and shows the ones pi waits on above the editor. */
 export function createWatcher(pi: ExtensionAPI, backend: Backend) {
   const { title, tools } = backend;
   const widget = `${tools}-agents`;
@@ -209,7 +193,6 @@ export function createWatcher(pi: ExtensionAPI, backend: Backend) {
     return `${title} agent ${label(pane, name)}`;
   }
 
-  // A message pi waits for starts a turn. One it doesn't wait for is only added to the session.
   function tell(content: string, startsTurn = true): void {
     if (live) {
       pi.sendMessage(
@@ -235,9 +218,7 @@ export function createWatcher(pi: ExtensionAPI, backend: Backend) {
     }
   }
 
-  // pi stacks widgets in the order they're added and moves a re-added one to the end, so this adds
-  // the widget once and then only repaints it, keeping its place next to other widgets. Its theme
-  // is a live proxy, so it never needs adding again.
+  // Replacing the widget moves it to the end. Repaint it in place with the live theme.
   function refresh(): void {
     const ui = context?.ui;
 
@@ -278,14 +259,12 @@ export function createWatcher(pi: ExtensionAPI, backend: Backend) {
     refresh();
   }
 
-  // The watch stays open after its message, and onEvent arms it again if the agent works again.
   function settle(watch: Watch, message: string, told: Told): void {
     tell(message, !watch.unprompted);
     Object.assign(watch, { armed: false, active: false, told, unprompted: false });
     refresh();
   }
 
-  // Tells the model when a watch it relies on ends without a result.
   function stop(pane: string, reason: string): void {
     const watch = watches.get(pane);
 
@@ -303,8 +282,6 @@ export function createWatcher(pi: ExtensionAPI, backend: Backend) {
     return watches.get(pane) === watch && !watch.sending && !watch.quiet && finished(watch);
   }
 
-  // Returns whether it told pi the agent finished. A blocked or failed agent needs the user now.
-  // Any other finish waits SETTLE_GRACE_MS.
   function report(pane: string, watch: Watch): boolean {
     if (!reportable(pane, watch)) {
       return false;
@@ -337,9 +314,8 @@ export function createWatcher(pi: ExtensionAPI, backend: Backend) {
     return true;
   }
 
-  // Arms a watch whose agent works again after its message. A blocked, failed, or stalled agent
-  // goes on with pi's prompt. An agent that finished works on something pi didn't prompt, so the
-  // watch only notes how that ends.
+  // After a block, failure or stall, the agent resumes pi's prompt. After completion,
+  // new work belongs to someone else and must not start a turn.
   function armAgain(watch: Watch, status: string): void {
     if (watch.told === undefined || watch.armed || status !== "working") {
       return;
@@ -380,7 +356,6 @@ export function createWatcher(pi: ExtensionAPI, backend: Backend) {
   }
 
   async function open(pane: string): Promise<Watch> {
-    // Events that come in before the watch exists wait for it.
     const early: WatchEvent[] = [];
     let watch: Watch | undefined;
     let failure: Error | undefined;
@@ -431,11 +406,10 @@ export function createWatcher(pi: ExtensionAPI, backend: Backend) {
     return created;
   }
 
-  // Calls on one key run one at a time, so a failed send never undoes another call's arm, and
-  // only one call opens a pane's subscription.
+  // Serialize calls per key to avoid duplicate subscriptions and conflicting rollbacks.
   function serial<T>(key: string, task: () => Promise<T>): Promise<T> {
     const result = (queues.get(key) ?? Promise.resolve()).then(task);
-    // The next call waits for this one to end either way. This call's caller still gets its error.
+    // Only the caller should receive the error, not the next call.
     const tail = Promise.allSettled([result]);
 
     queues.set(key, tail);
@@ -448,19 +422,17 @@ export function createWatcher(pi: ExtensionAPI, backend: Backend) {
     return result;
   }
 
-  // Closes a watch that nothing waits on, unless it stays open for later work.
   function release(pane: string, watch: Watch): void {
     if (!watch.armed && watch.told === undefined && watches.get(pane) === watch) {
       unwatch(pane);
     }
   }
 
-  // Puts back the arm from before a failed send. That arm's stall check may have seen this call's
-  // arm and skipped, so it runs again.
+  // Retry the previous stall check because the failed send may have invalidated it.
   function restore(pane: string, watch: Watch, before: WatchState): void {
     const { status, events, active, ...fields } = before;
 
-    // Work this call's lookup or events saw came after the earlier arm, so it counts for that arm.
+    // Work observed during the failed send still counts for the previous prompt.
     Object.assign(watch, fields, { active: active || watch.active });
 
     // An event during the send is newer than the status from before.
@@ -470,7 +442,6 @@ export function createWatcher(pi: ExtensionAPI, backend: Backend) {
 
     release(pane, watch);
 
-    // A finish this call's arm held back is reported now.
     if (report(pane, watch)) {
       return;
     }
@@ -497,7 +468,6 @@ export function createWatcher(pi: ExtensionAPI, backend: Backend) {
     }, STALL_MS).unref();
   }
 
-  // Returns the watch's state from before, for a failed send to put back.
   function armWatch(watch: Watch, agent: Agent, prompted: boolean): WatchState {
     // The agent can exit, or the subscription can end, during the lookup.
     if (watches.get(agent.pane) !== watch) {
@@ -525,9 +495,8 @@ export function createWatcher(pi: ExtensionAPI, backend: Backend) {
     return before;
   }
 
-  // A busy agent's earlier task can finish while the prompt goes out. Its idle or done doesn't
-  // count for this prompt, so the watch waits for the agent to work again. Work that started after
-  // that finish, or on an agent that wasn't busy, is this prompt's.
+  // A busy agent can finish its previous task during the send. In that case, wait for
+  // fresh activity before counting an idle or done event for this prompt.
   function afterSend(pane: string, watch: Watch, busy: boolean): void {
     watch.sending = false;
 
@@ -570,8 +539,7 @@ export function createWatcher(pi: ExtensionAPI, backend: Backend) {
     afterSend(agent.pane, watch, agent.status === "working");
   }
 
-  // The second lookup reads the status after the subscription starts. An event that comes in while
-  // it runs is newer than what it read.
+  // Recheck after subscribing. Events during the lookup take precedence.
   async function currentAgent(
     pane: string,
     watch: Watch,
@@ -579,7 +547,6 @@ export function createWatcher(pi: ExtensionAPI, backend: Backend) {
   ): Promise<Agent> {
     const seen = watch.events;
 
-    // A failed lookup or a cancel closes the watch only if nothing waits on it.
     try {
       const agent = await backend.agentOf(pane, signal);
 
@@ -593,8 +560,7 @@ export function createWatcher(pi: ExtensionAPI, backend: Backend) {
     }
   }
 
-  // Watches the agent if it's working. Returns whether pi waits on it. A watch an earlier call
-  // armed still counts, even before the agent starts working.
+  // An earlier prompt may still be pending even if the agent hasn't started work.
   async function watchAgent(
     pane: string,
     signal: AbortSignal | undefined,
@@ -634,8 +600,7 @@ export function createWatcher(pi: ExtensionAPI, backend: Backend) {
     const watch = watches.get(pane) ?? (await open(pane));
     const agent = await currentAgent(pane, watch, signal);
     const before = armWatch(watch, agent, true);
-    // A slash command such as /review or /new can open a menu or finish without starting a turn,
-    // so the agent may never work. The call returns the agent's state in place of a message.
+    // Commands such as /review or /new may open a menu or finish without starting a turn.
     const command = prompt.trimStart().startsWith("/");
 
     await sendPrompt(watch, agent, prompt, before, command, signal);
@@ -649,8 +614,6 @@ export function createWatcher(pi: ExtensionAPI, backend: Backend) {
     return `Prompted ${agentLabel(pane, agent.name)}. ${WILL_MESSAGE} End your turn or keep working.`;
   }
 
-  // Waits as long as the stall check would, then returns the agent's state and screen in place of
-  // a message. A watch the agent never worked for stops waiting.
   async function afterCommand(
     pane: string,
     watch: Watch,
@@ -687,8 +650,7 @@ export function createWatcher(pi: ExtensionAPI, backend: Backend) {
     }
   }
 
-  // The result never reached pi, so the watch sends the finish it held back. `held` is the watch
-  // from before afterCommand marked that finish as told.
+  // pi never received the result. Restore the state before afterCommand marked it as sent.
   function afterFailedCommand(pane: string, watch: Watch, held: WatchState | undefined): void {
     watch.quiet = false;
 
@@ -700,8 +662,7 @@ export function createWatcher(pi: ExtensionAPI, backend: Backend) {
     }
   }
 
-  // Keys usually answer a dialog or interrupt the agent, so this reports the result right away
-  // instead of a message later. Their result replaces the message an earlier watch would send.
+  // The key result replaces any pending notification.
   async function keysPane(
     pane: string,
     keys: string[],
@@ -716,8 +677,7 @@ export function createWatcher(pi: ExtensionAPI, backend: Backend) {
     });
   }
 
-  // What was sent went out, so a failed check says so, or pi may send it again. On failure, this
-  // also closes the paused watch, unless the check armed it again.
+  // Report successful delivery even if the check fails so pi doesn't send the input twice.
   async function checkAfter(
     pane: string,
     what: string,
@@ -764,8 +724,6 @@ export function createWatcher(pi: ExtensionAPI, backend: Backend) {
     return `Sent ${what} to ${agentLabel(pane, agent.name)}. It's ${agent.status}.${next} Its screen:${screen}`;
   }
 
-  // Holds back an armed watch's message while a call acts on the agent, and puts the watch back if
-  // that fails.
   async function withoutWatch<T>(pane: string, task: () => Promise<T>): Promise<void> {
     const watch = watches.get(pane);
 
@@ -777,7 +735,7 @@ export function createWatcher(pi: ExtensionAPI, backend: Backend) {
 
     const before = snapshot(watch);
 
-    // Work the call causes is pi's, so it doesn't arm the watch as work pi didn't prompt.
+    // Attribute work during this call to pi.
     Object.assign(watch, { armed: false, told: undefined });
     refresh();
 
@@ -807,7 +765,7 @@ export function createWatcher(pi: ExtensionAPI, backend: Backend) {
   pi.on("session_start", async (_event, ctx) => {
     context = ctx;
     live = true;
-    // An agent pi waits on starts pi's next turn when it settles, so pi isn't done until then.
+    // A pending agent notification will start another turn.
     uncount ??= countPendingAgents(() => waiting().length);
   });
 

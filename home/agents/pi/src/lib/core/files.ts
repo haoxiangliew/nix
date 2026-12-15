@@ -1,10 +1,7 @@
 import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
-/**
- * Writes `text` to `path` with one rename, so readers never see part of it. Only the user can read
- * the file.
- */
+// Rename the private file atomically so readers never see partial contents.
 export function writePrivateFile(path: string, text: string): void {
   const tmp = `${path}.${crypto.randomUUID()}.tmp`;
 

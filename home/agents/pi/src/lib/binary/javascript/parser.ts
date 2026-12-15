@@ -34,7 +34,6 @@ function indexedIndexOf(this: string[], value: string, from?: number): number {
   return index.first.get(value) ?? -1;
 }
 
-// Acorn's private parser state, so every field is checked at runtime.
 interface RootScope {
   var: unknown;
   lexical: unknown;
@@ -75,8 +74,7 @@ class RootIndexedParser extends Parser {
   }
 }
 
-// Acorn checks root-scope redeclarations with Array#indexOf, which is O(n²) on
-// large bundles. Index the root name lists; Acorn only appends to them.
+// Acorn's indexOf checks take quadratic time on large bundles. The root name lists only grow.
 export function parse(source: string, options: Options) {
   return RootIndexedParser.parse(source, options);
 }

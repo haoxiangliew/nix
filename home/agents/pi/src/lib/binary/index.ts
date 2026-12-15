@@ -1,4 +1,4 @@
-// Leaves out x64.ts and javascript/, which load iced-x86's WASM decoder and acorn on import.
+// Import the x64 decoder and JavaScript parser separately to defer loading WASM and Acorn.
 
 export * from "./arm64.ts";
 

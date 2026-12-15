@@ -1,16 +1,3 @@
-/**
- * /fast picks a speed. Fast sends `speed: "fast"` to supported Anthropic models and the priority
- * service tier to OpenAI. Ultrafast sends OpenAI's ultrafast service tier and Anthropic's fast
- * mode. On openai-codex, the account's model catalog decides which tiers a model gets. Each
- * model can have a session override and a default in settings.json. --fast and --ultrafast apply
- * to models without a session override until /fast saves a default. The `fast` key in
- * settings.json configures it.
- *
- * A speed change makes the provider write the prompt cache again. For a large idle session with a
- * warm cache, the picker offers to compact at the old speed first, and /fast with an argument
- * shows what the change costs.
- */
-
 import type { Api, Model } from "@earendil-works/pi-ai";
 
 import {
@@ -31,7 +18,7 @@ import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 
 import { chatgptClaim } from "../lib/accounts/index.ts";
-import { forkReplays } from "../lib/context/index.ts";
+import { expiringCacheTtlMs, forkReplays } from "../lib/context/index.ts";
 import { errorMessage, loadOrReport, loadSettings, saveSetting } from "../lib/core/index.ts";
 import { speedSwitch, type SpeedSwitch } from "./speed-switch.ts";
 
@@ -42,7 +29,6 @@ const Config = Type.Object(
     }),
     beta: Type.String({ minLength: 1, default: "fast-mode-2026-02-01" }),
     costMultiplier: Type.Number({ minimum: 1, default: 2 }),
-    // openai models in this list get ultrafast. Other openai models get fast.
     ultrafastModels: Type.Array(Type.String(), {
       default: ["gpt-6.3-astra", "gpt-6.2-sol"],
     }),
@@ -59,7 +45,6 @@ type Speed = (typeof SPEEDS)[number];
 
 const SpeedSetting = Type.Enum(SPEEDS);
 
-// Maps `provider/id` to the model's default speed.
 const FastMode = Type.Record(Type.String(), SpeedSetting, { default: {} });
 
 const SESSION_ENTRY = "fast-speed";
@@ -71,15 +56,13 @@ const SessionSpeed = Type.Object({
 });
 
 declare global {
-  // Set once /fast saves a default. It outlasts the extension reload on /new and /resume, so
-  // --fast and --ultrafast stop applying for the rest of the process.
+  // This flag must survive /new and /resume so startup flags cannot override a saved default.
   var fastFlagsCleared: boolean | undefined;
 }
 
 const Payload = Type.Object({ betas: Type.Optional(Type.Array(Type.String())) });
 
-// The last event of an OpenAI response. Its service_tier is the tier that served the reply, which
-// can differ from the requested tier.
+// OpenAI may serve a different tier than the one requested.
 const ResponseDone = Type.Object({
   type: Type.Union([
     Type.Literal("response.completed"),
@@ -92,7 +75,6 @@ const ResponseDone = Type.Object({
 // "anthropic" is Anthropic's fast mode. The others are OpenAI service tiers.
 type Tier = "anthropic" | "priority" | "ultrafast";
 
-// The service tiers the openai-codex account can request, by model id.
 type Tiers = ReadonlyMap<string, ReadonlySet<string>>;
 
 type Catalog = (ctx: ExtensionContext, model: Model<Api>) => Promise<Tiers>;
@@ -110,15 +92,12 @@ const CODEX_RELEASE_URL = "https://registry.npmjs.org/@openai/codex/latest";
 
 const NpmRelease = Type.Object({ version: Type.String({ minLength: 1 }) });
 
-// Codex refreshes its catalog after this long.
 const CATALOG_TTL_MS = 5 * 60_000;
 
-// Requests reuse a failed download's error for this long, so they don't each wait during an outage.
 const CATALOG_RETRY_MS = 30_000;
 
 const CATALOG_TIMEOUT_MS = 5_000;
 
-// Pi prices a priority reply at these multiples of the standard rate.
 const PRIORITY_COST_MULTIPLIER = 2;
 const GPT_5_5_PRIORITY_COST_MULTIPLIER = 2.5;
 
@@ -131,7 +110,6 @@ type Cost = AssistantMessage["usage"]["cost"];
 interface Choice {
   speed: Speed;
   persist: boolean;
-  // Whether the user chose in the picker.
   picked: boolean;
 }
 
@@ -141,8 +119,7 @@ interface OptionState {
   saved: boolean;
 }
 
-// The request in flight. It keeps its own config and tier because /fast can change the speed
-// before the reply ends.
+// /fast can change mid-request. Price the reply at the original tier.
 interface Request {
   config: Config;
   tier: Tier;
@@ -225,7 +202,7 @@ async function downloadTiers(
   );
 }
 
-// Follows pi-ai's resolveCodexUrl, which accepts a base URL with or without /codex.
+// pi-ai accepts base URLs with or without /codex.
 function catalogUrl(baseUrl: string): string {
   const base = baseUrl.replace(/\/+$/, "").replace(/\/codex\/responses$/, "/codex");
 
@@ -272,10 +249,8 @@ interface CatalogEntry {
   tiers: Promise<Tiers>;
 }
 
-// Each account's catalog. After the TTL, callers get the old tiers while a new download runs, and
-// that download's result replaces them, error or not. A failed entry gives every caller its error
-// until CATALOG_RETRY_MS passes. The catalog rejects a request without client_version, so each
-// download sends the latest Codex release.
+// Use the last catalog during refresh. Cache failures until the retry period ends.
+// Codex requires client_version on catalog requests.
 function codexCatalog(): Catalog {
   const entries = new Map<string, CatalogEntry>();
   let version: string | undefined;
@@ -371,7 +346,6 @@ function tierLabel(tier: Tier): Speed {
   return tier === "ultrafast" ? "ultrafast" : "fast";
 }
 
-// The multiple of the standard rate that requests at a tier cost.
 function tierMultiplier(tier: Tier | undefined, config: Config, modelId: string): number {
   if (tier === undefined) {
     return 1;
@@ -396,7 +370,6 @@ function rewriteNote(plan: SpeedSwitch): string {
   return `rewrites ${Math.round(plan.tokens / 1000)}k tokens of prompt cache, about ${dollars(plan.rewrite)}`;
 }
 
-// Resolves to whether the session compacted. Pi shows the error if compaction fails.
 function compactFirst(ctx: ExtensionContext): Promise<boolean> {
   const { promise, resolve } = Promise.withResolvers<boolean>();
 
@@ -405,7 +378,6 @@ function compactFirst(ctx: ExtensionContext): Promise<boolean> {
   return promise;
 }
 
-// Asks how to make a speed change that rewrites the cache. Resolves to whether to change the speed.
 async function confirmSwitch(
   ctx: ExtensionContext,
   speed: Speed,
@@ -432,8 +404,7 @@ async function confirmSwitch(
   return false;
 }
 
-// Pi ignores usage.speed when pricing replies. A fast request either runs fast or fails, so
-// Anthropic bills a completed reply at the fast rate.
+// Pi ignores usage.speed. Anthropic bills every successful fast request at the fast rate.
 function billedFast(message: AssistantMessage, config: Config): boolean {
   return (
     message.provider === "anthropic" &&
@@ -459,7 +430,6 @@ function scaleCost(cost: Cost, multiplier: number): Cost {
   };
 }
 
-// The multiple of pi's price that the reply cost, or undefined if pi priced it right.
 function multiplierFor(message: AssistantMessage, request: Request): number | undefined {
   const { config, tier, served } = request;
 
@@ -467,13 +437,12 @@ function multiplierFor(message: AssistantMessage, request: Request): number | un
     return billedFast(message, config) ? config.costMultiplier : undefined;
   }
 
-  // The openai-codex backend reports the default tier for every reply. Pi doesn't see the tier this
-  // extension requests, so it prices the reply at the standard rate. Price it at the requested tier.
+  // Codex always reports the default tier. Use the requested tier for pricing.
   if (message.provider === "openai-codex" && served === "default") {
     return tierMultiplier(tier, config, message.model);
   }
 
-  // Pi prices a priority reply itself, and an ultrafast reply at the standard rate.
+  // Pi accounts for priority pricing but charges the standard rate for ultrafast.
   return served === "ultrafast" ? config.ultrafastCostMultiplier : undefined;
 }
 
@@ -616,8 +585,7 @@ async function pickWithCatalog(
   let speeds: Speeds;
   let failed = false;
 
-  // The tier lookup fails when npm or the catalog is down. The picker shows the error and still
-  // opens, so off stays selectable. Requests report the same error.
+  // Keep the picker available during outages so users can turn fast mode off.
   try {
     speeds = await load();
   } catch (cause) {
@@ -676,7 +644,6 @@ function handleRequests(
   sent: (model: Model<Api> | undefined, tier: Tier | undefined) => void,
 ): void {
   let request: Request | undefined;
-  // The model and tier of the request in flight, which the provider caches once it replies.
   let asked: [Model<Api> | undefined, Tier | undefined] | undefined;
 
   pi.on("before_provider_request", async (event, ctx) => {
@@ -700,7 +667,7 @@ function handleRequests(
 
     request = { config, tier };
 
-    // Mutate in place so compaction.ts records these changes regardless of handler order.
+    // Mutate in place so compaction captures the change regardless of hook order.
     if (tier !== "anthropic") {
       return Object.assign(payload, { service_tier: tier });
     }
@@ -749,13 +716,11 @@ function handleRequests(
 
 export default function (pi: ExtensionAPI) {
   let config: Config | undefined;
-  // Holds the --fast or --ultrafast speed until /fast saves a default.
   let flagSpeed: Speed | undefined;
   const sessionSpeeds = new Map<string, Speed>();
-  // Counts status updates, so a slow catalog download can't overwrite a newer status.
+  // Ignore stale status updates after a slow catalog lookup.
   let updates = 0;
   const catalog = codexCatalog();
-  // The tier of the last request this process sent, which is the tier the provider cached.
   let cached: { model: string; tier: Tier | undefined } | undefined;
 
   function speedOf(model: Model<Api> | undefined): Speed {
@@ -791,7 +756,6 @@ export default function (pi: ExtensionAPI) {
     applyLater(ctx);
   }
 
-  // Requests look up their tier through apply, so the footer shows the tier each request sends.
   handleRequests(pi, apply, (model, tier) => {
     cached = model && { model: modelKey(model), tier };
   });
@@ -808,7 +772,6 @@ export default function (pi: ExtensionAPI) {
     default: false,
   });
 
-  // Looks up the current model's tier and shows it in the footer.
   async function apply(ctx: ExtensionContext): Promise<[Config, Tier | undefined] | undefined> {
     if (config === undefined) {
       return undefined;
@@ -838,7 +801,6 @@ export default function (pi: ExtensionAPI) {
     return [settings, tier];
   }
 
-  // Startup and model switches don't wait for the catalog. Requests share the same download.
   function applyLater(ctx: ExtensionContext): void {
     void apply(ctx)
       .catch((cause: unknown) => ctx.ui.notify(errorMessage(cause), "error"))
@@ -847,20 +809,24 @@ export default function (pi: ExtensionAPI) {
       });
   }
 
-  // The prices of a change to `speed`, if it rewrites the cache of a large idle session.
   async function switchPlan(
     ctx: ExtensionContext,
     settings: Config,
     model: Model<Api>,
     speed: Speed,
   ): Promise<SpeedSwitch | undefined> {
+    const ttlMs = expiringCacheTtlMs(model);
+
+    if (ttlMs === undefined) {
+      return undefined;
+    }
+
     const key = modelKey(model);
     const known = cached?.model === key ? cached : undefined;
     let from: Tier | undefined;
     let to: Tier | undefined;
 
-    // The catalog download can fail. The change goes ahead without a price, so off stays
-    // selectable, and apply reports the error after the change.
+    // A catalog outage must not block switching off. The request reports the error.
     try {
       from = known ? known.tier : await tierFor(ctx, catalog, settings, speedOf(model));
       to = await tierFor(ctx, catalog, settings, speed);
@@ -872,14 +838,13 @@ export default function (pi: ExtensionAPI) {
       return undefined;
     }
 
-    return speedSwitch(ctx, model, {
+    return speedSwitch(ctx, model, ttlMs, {
       from: tierMultiplier(from, settings, model.id),
       to: tierMultiplier(to, settings, model.id),
       replays: forkReplays(pi, ctx.sessionManager.getBranch(), key),
     });
   }
 
-  // Resolves to whether to change the speed. Only the picker asks.
   async function allowSwitch(
     ctx: ExtensionContext,
     plan: SpeedSwitch | undefined,

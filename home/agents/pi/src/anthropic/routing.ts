@@ -10,7 +10,6 @@ import { billingFetch, type BillingSession } from "./billing-fetch.ts";
 
 export const BILLING_TOKEN_HEADER = "x-pi-anthropic-billing";
 
-// Marks extension calls, which aren't agent-loop requests.
 export const BILLING_SIDE_HEADER = "x-pi-anthropic-billing-side";
 
 type Registry = Pick<ExtensionContext["modelRegistry"], "stream" | "streamSimple" | "complete">;
@@ -36,8 +35,7 @@ function taggedOptions<T extends ModelsRequestTransforms | undefined>(
   };
 }
 
-// Pi doesn't fire before_provider_headers for calls through ctx.modelRegistry, so tag them here.
-// Each session has its own registry, so patching it can't affect another session.
+// Registry calls skip before_provider_headers. Each session owns its registry.
 export function routeBillingRegistry(registry: Registry, token: string): void {
   const stream = registry.stream.bind(registry);
   const streamSimple = registry.streamSimple.bind(registry);

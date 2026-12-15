@@ -1,8 +1,4 @@
-/**
- * The session entry compaction.ts adds for each idle prompt-cache refresh. Extensions can't add
- * pi's usage entries, so statusline.ts counts these toward the session's cost. This file also tells
- * how old a session's prompt cache is, from its replies and refreshes.
- */
+// Extensions cannot add pi usage entries. The status line counts refresh costs separately.
 
 import type { Api, Model, Usage } from "@earendil-works/pi-ai";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
@@ -33,7 +29,6 @@ export function lastReplyEntry(entries: SessionEntry[]): Reply | undefined {
   );
 }
 
-// When the session's last reply was saved. The session file has this after a restart.
 export function lastReply(entries: SessionEntry[]): number | undefined {
   const entry = lastReplyEntry(entries);
 
@@ -48,17 +43,21 @@ function lastRefresh(entries: SessionEntry[]): number | undefined {
   return entry && Date.parse(entry.timestamp);
 }
 
-// How long ago a request last used the session's cache. Idle refreshes use it too.
 export function cacheAge(entries: SessionEntry[], idleMs: number): number {
   const refreshed = lastRefresh(entries);
 
   return refreshed === undefined ? idleMs : Math.min(idleMs, Date.now() - refreshed);
 }
 
-export function cacheExpired(model: Model<Api>, age: number): boolean {
+// Logged-in Codex sessions retain their cached prefix across resumes.
+export function expiringCacheTtlMs(model: Model<Api>): number | undefined {
+  if (model.provider === "openai-codex") {
+    return undefined;
+  }
+
   const ttlMs = getPromptCacheTtlMs(model, undefined);
 
-  return ttlMs !== undefined && age > ttlMs;
+  return ttlMs !== undefined && Number.isFinite(ttlMs) && ttlMs > 0 ? ttlMs : undefined;
 }
 
 export function cacheRefreshCost(entry: Extract<SessionEntry, { type: "custom" }>): number {

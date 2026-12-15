@@ -1,9 +1,3 @@
-/**
- * Loads and saves extension settings under top-level keys of pi's settings.json. Unknown keys and
- * invalid values are errors, so a typo turns the extension off. piSettings reads pi's own settings.
- * pi skips this directory because it has no index.ts.
- */
-
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Static, TSchema } from "typebox";
 
@@ -17,8 +11,8 @@ type SettingsError = ReturnType<typeof Value.Errors>[number];
 
 const SettingsFile = Type.Object({});
 
-// Like pi, this skips project settings in an untrusted project, which pi's settings manager reads
-// unless told not to. The manager uses defaults when a file is broken, so this throws instead.
+// The settings manager reads untrusted project files unless told otherwise.
+// Report parse errors instead of accepting its defaults.
 export function piSettings(ctx: ExtensionContext): SettingsManager {
   const settings = SettingsManager.create(ctx.cwd, undefined, {
     projectTrusted: ctx.isProjectTrusted(),
@@ -70,7 +64,7 @@ function describe(error: SettingsError): string[] {
   return [at ? `${at} ${error.message}` : error.message];
 }
 
-// The schema's defaults fill whatever settings.json leaves out, so every schema needs a default.
+// Every schema needs a default for missing settings.
 export function loadSettings<S extends TSchema>(key: string, schema: S): Static<S> {
   const stored = Value.Pointer.Get(readSettings(), `/${key}`);
   const value: unknown = Value.Default(schema, structuredClone(stored));
@@ -79,7 +73,7 @@ export function loadSettings<S extends TSchema>(key: string, schema: S): Static<
     return value;
   }
 
-  // An unknown key also fails as a `false` schema, which additionalProperties already reports.
+  // additionalProperties already reports unknown keys.
   const problems = Value.Errors(schema, value)
     .filter((error) => error.keyword !== "boolean")
     .flatMap(describe);
@@ -108,8 +102,7 @@ type Setting =
   | readonly Setting[]
   | { readonly [key: string]: Setting | undefined };
 
-// Pi saves only the keys it changed, so it keeps these settings. key can be a nested path like
-// "a/b/c". An undefined value removes the key, because JSON.stringify drops it.
+// Use a slash-separated key for nested settings. JSON.stringify omits undefined values.
 export function saveSetting(key: string, value: Setting | undefined): void {
   const path = settingsPath();
   const tmp = `${path}.${process.pid}.tmp`;

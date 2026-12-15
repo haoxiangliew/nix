@@ -23,13 +23,10 @@ export interface TurnRequest {
   readonly rawBody: string;
 }
 
-/** Two requests of one CLI prompt, a Read tool call and then the final reply. */
 export interface TurnCapture {
   readonly prompt: string;
   readonly toolName: string;
-  /** message.id of the first reply. */
   readonly replyId: string;
-  /** request-id header of the first reply. */
   readonly requestId: string;
   readonly requests: readonly TurnRequest[];
 }
@@ -72,8 +69,7 @@ function replyModel(rawBody: string): string {
 
 const probeFile = "probe.txt";
 
-// Like discoverCliProfile, but the mock answers with a Read tool call so the CLI sends a second
-// request for the same prompt.
+// A Read call prompts a second request in the same turn.
 export async function discoverTurnProfile(
   executable: string,
   model: string,

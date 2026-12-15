@@ -31,7 +31,7 @@ import {
   type ThreadPlan,
 } from "./thread.ts";
 
-/** pi's Anthropic API origin, the only origin pi sends its OAuth token to. */
+// Send OAuth tokens only to this origin.
 export const targetOrigin = new URL(piAnthropicProvider.baseUrl!).origin;
 
 const Text = Type.String();
@@ -40,7 +40,7 @@ const Block = Type.Object({ type: Text, text: Type.Optional(Text) });
 
 const ToolUse = Type.Object({ type: Type.Literal("tool_use"), name: Text });
 
-// A thread continue has no system prompt or tools. The server keeps the ones it was created with.
+// The server retains the system prompt and tools for the thread.
 const Payload = Type.Object({
   model: Text,
   system: Type.Optional(Type.Array(Block)),
@@ -68,9 +68,7 @@ interface PreparedRequest {
 }
 
 interface RequestContext {
-  /** Undefined when the request doesn't depend on the CLI's later requests. */
   turns: TurnFormat | undefined;
-  /** A request of the agent loop, not compaction, cache warming, or an extension call. */
   main: boolean;
 }
 
@@ -92,8 +90,8 @@ function firstUserText(payload: Payload): string {
   return content?.find((block) => block.type === "text")?.text ?? "";
 }
 
-// Like the CLI, the turn index counts prompts, not requests. The prompt index advances only when
-// the profile's turn origin is human, and a --print profile's origin isn't.
+// Turn indices count prompts, not requests. Only human turns advance the prompt index.
+// `claude --print` does not start a human turn.
 function billingBlock(
   ccVersion: string,
   identity: ClaudeIdentity,
@@ -122,7 +120,6 @@ function billingBlock(
   );
 }
 
-// The CLI names the request-id of the conversation's last reply.
 function previousRequestId(session: BillingSession, turns: RequestContext["turns"]) {
   const requestId = session.reply?.requestId;
 
@@ -226,7 +223,6 @@ function mirrorHeaders(
 ): void {
   const captured = tracedHeaders(identity, session);
 
-  // If the CLI doesn't thread, requests drop the threads beta.
   const betas = betaHeader(captured, headers, context.turns?.threads !== false);
 
   const stale = Array.from(headers.keys()).filter(
@@ -256,7 +252,6 @@ function cliSystem(payload: Payload, identity: ClaudeIdentity): unknown[] {
   return [{ ...first, text: identity.profile.identityPrompt }, ...rest];
 }
 
-// A continue repeats the stored system prompt and tools only when the CLI would.
 function bodyParts(payload: Payload, identity: ClaudeIdentity, plan: ThreadPlan): ThreadState {
   if (plan.type !== "continue") {
     return {
@@ -285,8 +280,7 @@ function toolUses(payload: Payload): string[] {
     .flatMap((block) => (Value.Check(ToolUse, block) ? [block.name] : []));
 }
 
-// Like the CLI, which keeps this per agent, only the main loop's own requests update wireTools,
-// toolsUsed and thread. Only a create starts a thread, so a request without one keeps it.
+// Only the main loop updates tool and thread state. Only a create request starts a thread.
 function remember(
   session: BillingSession,
   payload: Payload,
@@ -387,7 +381,6 @@ async function fetchAccount(
   }
 }
 
-/** Checks that pi's OAuth token, in `headers`, belongs to the Claude CLI's account. */
 export async function assertAccount(
   upstream: FetchFunction,
   headers: Headers,
@@ -437,8 +430,7 @@ function parsePayload(init: RequestInit | undefined): Payload {
   return payload;
 }
 
-// The multi-request probe runs only once a request depends on what the CLI sends after its first
-// request. A failed probe blocks the request.
+// Defer the second probe until a request needs it.
 async function turnFormat(
   identity: ClaudeIdentity,
   payload: Payload,
@@ -458,8 +450,8 @@ async function turnFormat(
   return identity.readTurns(signal);
 }
 
-// pi's cache warmer repeats the last request with max_tokens 1 and no thread, and may do so while
-// the reply streams. The agent loop asks for more, unless the context window is full.
+// Cache refreshes can overlap streaming replies. They request one token without a thread.
+// The main loop requests one token only when the context window is full.
 function isCacheRefresh(payload: Payload): boolean {
   return payload.max_tokens === 1 && payload.thread === undefined;
 }
@@ -542,7 +534,7 @@ function blockedResponse(cause: unknown): Response {
       ? cause.message
       : "Anthropic OAuth billing check failed. Request blocked.";
 
-  // Like the SDK, pi retries thrown fetch errors but not a 400.
+  // Pi retries fetch errors but not HTTP 400 responses.
   return Response.json(
     { type: "error", error: { type: "invalid_request_error", message } },
     { status: 400 },
@@ -610,7 +602,7 @@ async function prepare(
   }
 }
 
-/** `side` marks extension calls, which the CLI would send outside its agent loop. */
+// Side calls run outside the agent loop.
 export function billingFetch(
   upstream: FetchFunction,
   identity: BillingIdentity,

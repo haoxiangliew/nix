@@ -1,7 +1,3 @@
-/**
- * Tools that let pi run herdr agents without calling the herdr CLI from bash.
- */
-
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 import { defineTool } from "@earendil-works/pi-coding-agent";
@@ -63,15 +59,12 @@ const WORKTREE_TIMEOUT_MS = 60_000;
 
 const GIT_TIMEOUT_MS = 10_000;
 
-// herdr waits this long for a new agent to be ready.
 const START_TIMEOUT_MS = 60_000;
 
-// herdr_read leaves out blank lines and divider lines, so it asks herdr for this many times as
-// many lines as it returns.
+// Fetch extra lines to allow for blank lines and dividers.
 const READ_SLACK = 2;
 
-// herdr can take about 15 seconds to collect an idle agent's history, and 5 more to restore its
-// screen.
+// Allow 15 seconds to collect an idle agent's history and 5 to restore its screen.
 const READ_TIMEOUT_MS = 30_000;
 
 // herdr collects history only from an idle agent. `done` is idle, but the user hasn't looked at it yet.
@@ -98,7 +91,7 @@ const WorktreeFields = {
   branch: Type.Optional(
     Type.String({
       description:
-        "Branch to check out. herdr creates it from `base` if it doesn't exist, and names one if you leave it out.",
+        "Branch to check out. herdr creates new branches from `base` and picks a name if omitted.",
     }),
   ),
   base: BaseParam,
@@ -119,7 +112,7 @@ const StartParams = Type.Object({
   placement: Type.Optional(
     Type.Union([Type.Literal("split"), Type.Literal("tab"), Type.Literal("worktree")], {
       description:
-        "`split` (default) splits your pane. `tab` opens a new tab in your workspace. `worktree` opens a git worktree of `cwd`'s repository in its own workspace, in the repository's space.",
+        "`split` splits your pane by default. `tab` opens a tab in your workspace. `worktree` opens a git worktree for `cwd` in a separate workspace in the repository's space.",
     }),
   ),
   ...WorktreeFields,
@@ -142,7 +135,7 @@ const ReadParams = Type.Object({
   source: Type.Optional(
     Type.Union([Type.Literal("recent"), Type.Literal("visible")], {
       description:
-        "`recent` (default) reads scrollback, or only the screen while an agent isn't idle. `visible` reads only the screen.",
+        "`recent` reads scrollback by default. It reads only the screen when an agent isn't idle. `visible` always reads only the screen.",
     }),
   ),
 });
@@ -156,7 +149,7 @@ const RunParams = Type.Object({
   ),
   placement: Type.Optional(
     Type.Union([Type.Literal("split"), Type.Literal("tab")], {
-      description: "`split` (default) splits your pane. `tab` opens a new tab in your workspace.",
+      description: "`split` splits your pane by default. `tab` opens a tab in your workspace.",
     }),
   ),
   cwd: Type.Optional(Type.String({ description: "Working directory. Default your own." })),
@@ -178,13 +171,11 @@ interface Checkout {
   path: string;
   branch?: string;
   workspace: string;
-  // The workspace's first pane, unless the workspace was already open and the pane may be in use.
+  // An existing workspace's first pane may already be in use.
   pane?: string;
-  // The branch already had a worktree.
   reused: boolean;
 }
 
-// A new pane for an agent, and where it is.
 interface Placed {
   pane: string;
   where: string;
@@ -200,7 +191,7 @@ function checkWorktreeRequest({ path, branch, base }: Static<typeof WorktreePara
   }
 }
 
-// Opening a worktree again would rename its workspace, so one that's open is used as it is.
+// Reopening a worktree would rename its workspace.
 function alreadyOpen(existing: WorktreeInfo | undefined): Checkout | undefined {
   const openIn = existing?.open_workspace_id;
 
@@ -216,8 +207,8 @@ function alreadyOpen(existing: WorktreeInfo | undefined): Checkout | undefined {
   };
 }
 
-// The pane shows the command as it runs, so a pattern that matches the command matches right away.
-// herdr uses Rust's regex syntax, so a pattern JavaScript can't compile goes to herdr unchecked.
+// The pane echoes the command, which can trigger a false match. Leave patterns that
+// JavaScript can't parse to herdr's Rust regex engine.
 function checkWaitFor({ command, wait_for: pattern }: Static<typeof RunParams>): void {
   if (pattern === undefined) {
     return;
@@ -238,7 +229,6 @@ function checkWaitFor({ command, wait_for: pattern }: Static<typeof RunParams>):
   }
 }
 
-// Refuses what herdr can't remove, and the worktree pi runs in, even from another workspace.
 async function removable(
   repo: string,
   existing: WorktreeInfo | undefined,
@@ -255,7 +245,7 @@ async function removable(
     );
   }
 
-  // herdr lists real paths, so pi's directory is compared as one too.
+  // herdr lists real paths.
   const here = await realpath(home);
 
   if (here === existing.path || here.startsWith(`${existing.path}/`)) {
@@ -286,7 +276,6 @@ function agentLine(agent: AgentInfo, ownPane: string): string {
 function statusEvent(line: string): WatchEvent {
   const { agent, agent_status: status } = parseOutput(StatusEvent, line, "herdr event").data;
 
-  // herdr leaves out the agent, or sends null, once it exits.
   return agent === undefined || agent === null ? { kind: "exited" } : { kind: "status", status };
 }
 
@@ -385,7 +374,7 @@ export default function (pi: ExtensionAPI) {
     return splitSide(rect.width, rect.height, "herdr");
   }
 
-  // Parallel starts split pi's pane one at a time, so each sees the layout the last one left.
+  // Serialize splits so each uses the latest layout.
   async function splitPane(cwd: string, signal: AbortSignal | undefined): Promise<string> {
     const { pane: parent } = await currentPane(signal);
 
@@ -428,8 +417,7 @@ export default function (pi: ExtensionAPI) {
     return (await runCommand(pi, "git", ["-C", cwd, ...args], options)).trim();
   }
 
-  // herdr starts new worktrees from the main checkout, so a relative ref such as the default `HEAD`
-  // would mean its commit instead of the one at `cwd`.
+  // Resolve `HEAD` and other relative refs at `cwd` before herdr switches to the main checkout.
   async function baseCommit(
     cwd: string,
     base: string | undefined,
@@ -438,8 +426,7 @@ export default function (pi: ExtensionAPI) {
     return git(cwd, ["rev-parse", "--verify", `${base ?? "HEAD"}^{commit}`], signal);
   }
 
-  // A worktree's workspace joins the space of its repository's main checkout, and herdr refuses to
-  // start from a linked worktree. Listing works from any checkout and names the main one.
+  // herdr requires the main checkout to create a worktree. Listing finds it from any checkout.
   async function worktreesOf(cwd: string, signal: AbortSignal | undefined) {
     const args = ["worktree", "list", "--cwd", cwd];
     const list = await herdrJson(pi, WorktreeList, args, WORKTREE_TIMEOUT_MS, signal);
@@ -463,8 +450,7 @@ export default function (pi: ExtensionAPI) {
     return ["worktree", "create", "--cwd", repo, ...flag("--branch", branch), "--base", commit];
   }
 
-  // Finds the worktree that `path` or `branch` names, and the repository's main checkout. A path is
-  // listed from itself, so it can be in another repository.
+  // List from `path` because it may belong to another repository.
   async function locate(
     cwd: string,
     { branch, path: wanted }: { branch?: string; path?: string },
@@ -485,8 +471,7 @@ export default function (pi: ExtensionAPI) {
     return { repo, existing };
   }
 
-  // git checks a branch out in one worktree only, so a branch that has one reuses it. Either way,
-  // herdr opens the worktree in its own workspace.
+  // Git allows only one worktree per branch.
   async function openWorktree(
     cwd: string,
     request: Static<typeof WorktreeParams>,
@@ -532,7 +517,7 @@ export default function (pi: ExtensionAPI) {
     };
   }
 
-  // herdr removes a worktree by its workspace, so one that isn't open gets opened first.
+  // herdr needs an open workspace to remove a worktree.
   async function workspaceOf(
     repo: string,
     worktree: WorktreeInfo,
@@ -547,14 +532,12 @@ export default function (pi: ExtensionAPI) {
     const args = ["worktree", "open", "--cwd", repo, "--path", worktree.path, "--no-focus"];
     const opened = await herdrJson(pi, WorktreeOpened, args, WORKTREE_TIMEOUT_MS, signal);
 
-    // Another client can open it after the list, and its workspace isn't this call's to close.
+    // Don't close a workspace another client opened after the lookup.
     const { workspace, already_open: wasOpen } = opened.result;
 
     return { workspace: workspace.workspace_id, opened: wasOpen !== true };
   }
 
-  // A workspace this call opened only to remove the worktree closes again if herdr refuses, such
-  // as for uncommitted changes.
   async function removeIn(
     worktree: WorktreeInfo,
     { workspace, opened }: { workspace: string; opened: boolean },
@@ -585,7 +568,7 @@ export default function (pi: ExtensionAPI) {
     const { repo, existing } = await locate(cwd, params, signal);
     const worktree = await removable(repo, existing, params.branch, home);
 
-    // Only an open workspace can be pi's, so this check comes before anything gets opened.
+    // Only a workspace that was already open can be pi's.
     if (worktree.open_workspace_id === (await currentPane(signal)).workspace) {
       throw new Error("You run in that worktree's workspace, so removing it would end you.");
     }
@@ -615,7 +598,6 @@ export default function (pi: ExtensionAPI) {
     return { pane, where: `the ${describeWorktree(checkout)}` };
   }
 
-  // Focus stays with the user.
   async function openPane(
     params: Static<typeof StartParams>,
     cwd: string,
@@ -648,7 +630,6 @@ export default function (pi: ExtensionAPI) {
     }
   }
 
-  // A failed call leaves a pane or workspace it opened, which `close` closes before this rethrows.
   function orClose<T>(close: string[], task: () => Promise<T>): Promise<T> {
     const cleanUp = async () => {
       await run(close);
@@ -657,8 +638,7 @@ export default function (pi: ExtensionAPI) {
     return orCleanUp(task, cleanUp, `Cleaning up with \`herdr ${close.join(" ")}\``);
   }
 
-  // Returns whether the agent is ready. herdr keeps an agent that's blocked during startup, so its
-  // pane stays.
+  // A blocked agent is still running. Keep its pane open.
   async function startAgent(
     pane: string,
     params: Static<typeof StartParams>,
@@ -698,7 +678,6 @@ export default function (pi: ExtensionAPI) {
       : { kind: "agent", pane };
   }
 
-  // Turns herdr's timeout into a message that names the pattern and the wait.
   async function waitOutput(
     pane: string,
     pattern: string,
@@ -760,7 +739,7 @@ export default function (pi: ExtensionAPI) {
     name: "herdr_start",
     label: "Herdr Start",
     description:
-      "Start a coding agent in a new herdr pane next to yours, in a new tab, or in a git worktree, and optionally give it its first task. With a prompt, you get a message when the agent is done, idle, blocked, or failed. A prompt that starts with `/` instead returns the agent's state and screen, like herdr_watch. The user's focus stays where it is.",
+      "Start a coding agent beside your herdr pane, in a new tab, or in a git worktree without changing focus. Optionally send a first task. Prompts notify you when the agent is done, idle, blocked, or failed. Prompts starting with `/` return the state and screen instead, as in herdr_watch.",
     promptSnippet:
       "Start a herdr agent in a new pane, tab, or worktree, with an optional first task",
     promptGuidelines: [
@@ -772,7 +751,7 @@ export default function (pi: ExtensionAPI) {
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       await checkName(params.name, signal);
 
-      // herdr resolves a relative cwd against its server's directory, so it goes in absolute.
+      // herdr resolves relative paths against its server's directory.
       const cwd = resolve(ctx.cwd, untildify(params.cwd ?? "."));
       const { pane, where } = await openPane(params, cwd, signal);
       const kind = params.kind ?? "pi";
@@ -790,7 +769,7 @@ export default function (pi: ExtensionAPI) {
         return text(`${started} Give it a task with herdr_watch.`);
       }
 
-      // The agent runs even if its first prompt fails, so the error says where.
+      // The agent keeps running even if its first prompt fails.
       try {
         return text(`${started} ${await serial(pane, () => promptPane(pane, prompt, signal))}`);
       } catch (error) {
@@ -808,7 +787,7 @@ export default function (pi: ExtensionAPI) {
       'Create a git worktree through herdr, or open an existing one by `path` or `branch`, in its own herdr workspace. Returns its path, so you can work in it yourself. To have an agent work in a worktree, use herdr_start with `placement: "worktree"` instead of the subagent tool.',
     promptSnippet: "Create or open a git worktree through herdr",
     promptGuidelines: [
-      "Make, open, and remove git worktrees with herdr_worktree, herdr_start, and herdr_worktree_remove instead of `git worktree add` or `git worktree remove`, so herdr keeps track of them. This includes checkouts for reviewing a PR.",
+      "Use herdr_worktree, herdr_start, and herdr_worktree_remove instead of `git worktree add` or `git worktree remove` so herdr tracks each worktree. This includes PR reviews.",
     ],
     parameters: WorktreeParams,
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
@@ -826,10 +805,10 @@ export default function (pi: ExtensionAPI) {
     name: "herdr_worktree_remove",
     label: "Herdr Worktree Remove",
     description:
-      "Remove a git worktree through herdr and close its workspace, which ends any agent running there. Its branch is kept. herdr refuses a worktree with uncommitted changes unless `force` is set.",
+      "Remove a git worktree, close its herdr workspace and stop any agents there. Keep the branch. Uncommitted changes require `force`.",
     promptSnippet: "Remove a git worktree through herdr",
     promptGuidelines: [
-      "Remove a worktree with herdr_worktree_remove when you made it and its work is committed and done, or when the user asks. Pass `force: true` only when the user says to discard its uncommitted changes.",
+      "Use herdr_worktree_remove when the user asks or when you created the worktree and finished and committed its work. Pass `force: true` only if the user says to discard uncommitted changes.",
     ],
     parameters: RemoveParams,
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
@@ -846,12 +825,12 @@ export default function (pi: ExtensionAPI) {
   const watchTool = defineTool({
     name: "herdr_watch",
     label: "Herdr Watch",
-    description: `Prompt a herdr agent or send it keys. A prompt returns right away, and you get a message when the agent is done, idle, blocked, or failed. Keys wait ${KEYS_SETTLE_MS / 1000} seconds, then return the agent's state and screen. So does a prompt that starts with \`/\`, after up to ${STALL_MS / 1000} seconds for the agent to start working. With only \`agent\`, wait on an agent that's already working.`,
+    description: `Prompt a herdr agent or send it keys. Regular prompts return immediately and notify you when the agent is done, idle, blocked, or failed. Keys and prompts starting with \`/\` return the agent's state and screen. Keys wait ${KEYS_SETTLE_MS / 1000} seconds. Slash commands wait up to ${STALL_MS / 1000} seconds for work to start. Pass only \`agent\` to wait for work in progress.`,
     promptSnippet: "Prompt a herdr agent or send it keys, and get a message when it settles",
     promptGuidelines: [
       "After you prompt a herdr agent, end your turn or keep working until its message arrives. Don't poll it with herdr_read, bash, or `sleep`. Keys and slash commands return the agent's state and screen, so don't check on it after them.",
       "To prompt several herdr agents at once, call herdr_watch once per agent in parallel.",
-      "When a herdr agent is blocked on an approval or a question, read it with herdr_read and ask the user before you answer it with keys.",
+      "If a herdr agent needs approval or an answer, use herdr_read and ask the user before sending keys.",
     ],
     parameters: WatchParams,
     async execute(_toolCallId, params, signal) {
@@ -899,14 +878,14 @@ export default function (pi: ExtensionAPI) {
       "Read a herdr agent's state and recent output, or any pane's output, without blank lines. Read an agent after its message arrives.",
     promptSnippet: "Read a herdr agent's state and recent output, or a pane's output",
     promptGuidelines: [
-      "If herdr_read doesn't show a herdr agent's whole response, ask the agent to write it to a file and reply with the path, then read the file.",
+      "If herdr_read cuts off the response, ask the agent to save it to a file and reply with the path. Then read the file.",
     ],
     parameters: ReadParams,
     async execute(_toolCallId, params, signal) {
       const target = await targetOf(params.target, signal);
       const { pane } = target;
 
-      // herdr collects history by scrolling the agent, which a prompt sent meanwhile cuts short.
+      // Sending a prompt interrupts herdr's scroll through the agent's history.
       return text(
         await serial(pane, () =>
           target.kind === "agent"
@@ -965,10 +944,10 @@ export default function (pi: ExtensionAPI) {
     name: "herdr_run",
     label: "Herdr Run",
     description:
-      "Run a shell command in a new herdr pane next to yours, or in a new tab, where the user can watch it. With `wait_for`, wait until its output matches. The user's focus stays where it is.",
+      "Run a shell command beside your herdr pane or in a new tab so the user can watch without changing focus. `wait_for` waits for matching output.",
     promptSnippet: "Run a command in a new herdr pane the user can watch",
     promptGuidelines: [
-      "Use herdr_run for a command the user should see in herdr, such as a dev server. Run commands only you need with bash or background tasks.",
+      "Use herdr_run for commands the user should see, such as a dev server. Otherwise use bash or background tasks.",
     ],
     parameters: RunParams,
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {

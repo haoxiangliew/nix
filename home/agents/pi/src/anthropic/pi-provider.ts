@@ -84,7 +84,7 @@ export async function readPiIdentity(apiKey: string, signal?: AbortSignal): Prom
   let captured: PiIdentity | undefined;
   let failure: unknown;
 
-  // A local fetch keeps the probe off the network and out of the billing wrapper.
+  // Keep the probe local and outside the billing wrapper.
   const capture = async (input: FetchInput, init?: RequestInit) => {
     try {
       captured = capturedIdentity(input, init, apiKey);
@@ -92,7 +92,6 @@ export async function readPiIdentity(apiKey: string, signal?: AbortSignal): Prom
       failure = cause;
     }
 
-    // The probe sets no maxRetries, so pi-ai doesn't retry and this response ends it.
     return Response.json(
       {
         type: "error",

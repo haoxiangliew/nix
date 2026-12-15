@@ -1,11 +1,10 @@
 { config, lib, ... }:
 
 {
-  # let determinate nix handle nix on darwin
+  # Determinate Nix manages Nix on macOS.
   determinateNix = {
     enable = true;
     customSettings = {
-      # /etc/nix/nix.custom.conf
       trusted-users = [ "root" ] ++ lib.attrNames config.home-manager.users;
       auto-optimise-store = true;
     };

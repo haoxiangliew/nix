@@ -29,7 +29,6 @@ const maxLifetimeSeconds = 3600;
 
 const Lifetime = Type.Integer({ minimum: minLifetimeSeconds, maximum: maxLifetimeSeconds });
 
-// tengu_jaunty_charm as the CLI reads it. Any other value turns client-side expiry off.
 const Charm = Type.Object({
   ttl_seconds: Lifetime,
   cc_closed_turn_ttl_seconds: Type.Optional(Type.Union([Lifetime, Type.Null()])),
@@ -41,14 +40,13 @@ export type ThreadPlan =
   | { readonly type: "none" | "create" }
   | { readonly type: "continue"; readonly state: ThreadState; readonly full: boolean };
 
-/** A plan to send, or an error response pi-ai reads as a thread signal. */
 export type ThreadDecision =
   | ThreadPlan
   | { readonly type: "refuse"; readonly code: ThreadErrorCode };
 
 type PiThread = Static<typeof Thread>;
 
-// Error responses pi-ai reads as thread signals. It resends as a new thread, or without threads.
+// Pi retries these errors with a new thread or without threading.
 export function threadResponse(code: ThreadErrorCode): Response {
   const missing = code === "thread_not_found";
 
@@ -67,8 +65,6 @@ export function threadResponse(code: ThreadErrorCode): Response {
   );
 }
 
-// Like the CLI, tengu_jaunty_charm sets the thread lifetime, and a separate one after a finished
-// turn.
 function lifetimeMs(openTurn: boolean): number | undefined {
   const charm = featureValue("tengu_jaunty_charm", Charm, { ttl_seconds: minLifetimeSeconds });
 
@@ -125,14 +121,12 @@ export function planThread(
     : continuePlan(thread, turns.threads, session);
 }
 
-// The fields a fingerprint mismatch names, read the way the CLI reads them. It returns undefined
-// for any other response, and an empty list if the message names no fields.
+// An empty list means a mismatch without named fields. Other responses return undefined.
 async function mismatchedFields(response: Response): Promise<string[] | undefined> {
   const text = await response.clone().text();
   const code = errorCode(text);
 
-  // The CLI also treats a 400 without an error code as a mismatch if its message names differing
-  // fields. Matching only the code would keep sending continues the server refuses.
+  // Some HTTP 400 responses name the mismatched fields but omit the error code.
   const mismatch =
     code === undefined ? text.includes("differing field") : code === "thread_fingerprint_mismatch";
 
@@ -145,7 +139,7 @@ async function mismatchedFields(response: Response): Promise<string[] | undefine
   return named?.split(",").map((name) => name.trim().toLowerCase()) ?? [];
 }
 
-// A 400 from a proxy or gateway may not be JSON. Such a body names no error code.
+// Proxies may return a non-JSON error page.
 function errorCode(text: string): string | undefined {
   let body: unknown;
 
@@ -162,8 +156,7 @@ function errorCode(text: string): string | undefined {
   return Value.Check(ApiError, body) ? body.error.details?.error_code : undefined;
 }
 
-// Like the CLI, a refused continue that left the system prompt or tools to the server sends them
-// in full for the rest of the session.
+// After a rejection, resend the full prompt and tools for the rest of the session.
 export async function noteRefusedContinue(
   response: Response,
   plan: ThreadPlan,
