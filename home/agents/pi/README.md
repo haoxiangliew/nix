@@ -1,14 +1,14 @@
 # pi extensions
 
-`home/agents/default.nix` installs these [pi](https://pi.dev) extensions, patches and theme in `~/.pi/agent`.
+`home/agents/default.nix` installs [pi](https://pi.dev) extensions and themes in `~/.pi/agent`.
 
 ## Configure
 
-Set `programs.pi-coding-agent.settings` in `home/agents/default.nix`. Apply the configuration, then run `/reload`.
+Set `programs.pi-coding-agent.settings` in `home/agents/default.nix`. Apply the configuration and run `/reload`.
 
-Pi reads `~/.pi/agent/settings.json` and uses the defaults below for missing keys. Unknown keys and invalid values disable the affected extension.
+Pi reads `~/.pi/agent/settings.json`. Missing keys use the defaults below. Invalid settings disable the affected extension.
 
-Activation keeps packages added with `pi install` ahead of the Nix list. Removing a package from the list uninstalls it.
+Packages added with `pi install` precede Nix packages. Activation uninstalls packages you remove from the Nix list.
 
 ## ChatGPT plan
 
@@ -29,21 +29,19 @@ The build fails if an update breaks a patch in `patches/`.
 
 ### `anthropic/`
 
-Requires Claude Code on macOS ARM64 or Linux x86-64. Run `/reload` after updating pi or `claude`, or after switching accounts.
+Use this extension with Claude Code on macOS ARM64 or Linux x86-64. Run `/reload` after changing accounts or updating pi or `claude`.
 
-Pi matches the headers, system prompt and body signature of the installed `claude --print` for all Anthropic OAuth requests. It blocks requests it cannot match. On non-Enterprise plans, pi stops sending requests once a reply consumes usage credits.
+Pi blocks Anthropic OAuth requests that do not match the installed `claude --print` headers, system prompt and body signature. On non-Enterprise plans, pi stops after the first reply that uses usage credits.
 
-Pi reads the account's Claude Code catalog, including Claude Mythos for Cyber Verification Program accounts. Catalog badges appear in `/model` and the status line. While the catalog adds or renames models, pi skips Anthropic updates from pi.dev.
+The account's Claude Code catalog supplies models and badges for `/model` and the status line. Cyber Verification Program accounts get Claude Mythos. Catalog additions and renames disable Anthropic model updates from pi.dev.
 
-Pi caches the catalog in `~/.pi/agent/extensions/anthropic-billing/model-catalog.json`. It refreshes at most once an hour. `--offline` skips refreshes.
+Pi refreshes `~/.pi/agent/extensions/anthropic-billing/model-catalog.json` at most once an hour. `--offline` skips refreshes.
 
 ### `attention.ts`
 
-Pi notifies you when it finishes or needs input unless you canceled with Esc. Herdr and Rex show open questions and dialogs as blocked. Rex shows pending tasks, subagents and pre-prompt compaction as working.
+Pi notifies you when it finishes or needs input. Esc suppresses the notification. The agent asks for decisions through `ask_user_question` instead of ending a turn with a question.
 
-Set `callback: false` for long-running services so Rex can show pi as idle.
-
-The agent uses `ask_user_question` for decisions only you can make. It does not end a turn with a question in chat.
+Herdr and Rex show open dialogs as blocked. Rex shows pending tasks, subagents and pre-prompt compaction as working. Set `callback: false` for long-running services so Rex can show pi as idle.
 
 | Key                 | Default | Meaning                            |
 | ------------------- | ------- | ---------------------------------- |
@@ -52,9 +50,9 @@ The agent uses `ask_user_question` for decisions only you can make. It does not 
 
 ### `auto-mode.ts`
 
-A model reviews tool requests for pi-permission-system. The rules in `home/agents/default.nix` allow read-only tools, read-only commands and project writes without review. The reviewer trusts your messages and answers to `ask_user_question`, not tool calls or output.
+The rules in `home/agents/default.nix` allow read-only tools, read-only commands and project writes. A model reviews other requests. The reviewer trusts your instructions and answers to `ask_user_question`, not tool calls or output.
 
-After a denial, the agent follows the reviewer's safer alternative or asks for approval before one retry. Errors, some requests outside the project and denials beyond `autoMode.maxDenials` open the permission dialog.
+After a denial, the agent follows the safer alternative or asks you to approve one retry. Errors, some requests outside the project and denials beyond `autoMode.maxDenials` open the permission dialog.
 
 | Key                                     | Default                                                          | Meaning                                                                  |
 | --------------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------ |
@@ -77,13 +75,13 @@ After a denial, the agent follows the reviewer's safer alternative or asks for a
 
 ### `compaction.ts`
 
-For compaction and `/tree`, pi summarizes a session copy with full tool results. It reuses the prompt cache when possible and omits thinking blocks Anthropic would discard.
+Pi compacts after a turn reaches `summaryFork.compactAt`. Compaction and `/tree` summaries use full tool results and cached context when available. Pi omits thinking blocks Anthropic would discard.
 
-Pi compacts at the end of a turn when context reaches `summaryFork.compactAt`. If the summary fails, automatic compaction waits. Manual compaction and branch summaries can use pi's own summarizer.
+If a summary fails, automatic compaction waits. Manual compaction and branch summaries can use pi's built-in summarizer.
 
-Idle refresh and compaction require a known, finite, positive cache lifetime. `openai-codex` skips both idle actions. `/compact` and the context threshold still work.
+Idle refresh and idle compaction require a known, finite, positive cache lifetime. For large sessions with a one-hour cache, pi refreshes the cache and compacts before expiry. After sleep or shutdown, pi checks expiry before the next prompt. The status line includes refresh costs.
 
-For large sessions with a one-hour cache, pi refreshes the cache during the idle period and compacts before expiry. If pi was closed or the machine was asleep, pi checks for expiry before the next prompt. The status line includes refresh costs.
+`openai-codex` skips both idle actions. `/compact` and the context threshold still apply.
 
 | Key                            | Default  | Meaning                                                                                |
 | ------------------------------ | -------- | -------------------------------------------------------------------------------------- |
@@ -103,9 +101,9 @@ Run `/fast` to choose a speed. Enter applies it to this session. Ctrl+S saves th
 | `/fast ultrafast`       | Use OpenAI ultrafast on listed models and fast elsewhere. |
 | `--fast`, `--ultrafast` | Set the startup speed.                                    |
 
-For large idle sessions with a warm cache, the picker compares the cost of switching now with compacting first. Estimates require a known, finite, positive cache lifetime.
+For large idle sessions, the picker compares switching now with compacting first. Estimates require a warm cache with a known, finite, positive lifetime.
 
-`openai-codex` uses only tiers in the account catalog. It skips rewrite estimates and compaction offers.
+`openai-codex` offers only account tiers. It skips cost estimates and compaction offers.
 
 | Key                            | Default                                                        | Meaning                                       |
 | ------------------------------ | -------------------------------------------------------------- | --------------------------------------------- |
@@ -118,7 +116,7 @@ For large idle sessions with a warm cache, the picker compares the cost of switc
 
 ### Pane tools
 
-Pi uses the tools for its current server, either herdr or [Rex](https://www.superlogical.com/rex). Claude Code and Codex keep their respective skills. Starting an agent leaves focus in the current pane. Both servers notify pi when an agent finishes, goes idle, blocks or fails.
+Pi uses the tools for the current server, either herdr or [Rex](https://www.superlogical.com/rex). Claude Code and Codex keep their skills. New agents leave focus unchanged. Both servers notify pi when agents finish, go idle, block or fail.
 
 | Herdr                   | Rex                   | Action                                                                          |
 | ----------------------- | --------------------- | ------------------------------------------------------------------------------- |
@@ -134,21 +132,21 @@ Pi uses the tools for its current server, either herdr or [Rex](https://www.supe
 
 #### `herdr/`
 
-Use the local server. Pi does not support `herdr --machine`. Herdr lists pending agents above the editor. Keys and slash commands return the agent's state and screen.
+Herdr requires a local server. Pi does not support `herdr --machine`. Pending agents appear above the editor. Keys and slash commands return the agent's state and screen.
 
-Each worktree has its own workspace in herdr's worktree directory. After you commit the work, pi removes worktrees it created. It discards changes only on request.
+Herdr opens each worktree in its own workspace. Once the work is committed, pi removes worktrees it created. It discards changes only on request.
 
 #### `rex/`
 
-Rex opens each worktree in its own tab. Use `rex_start` and `rex_run` in any session.
+Rex opens each worktree in its own tab. `rex_start` and `rex_run` work across sessions.
 
-Rex lists programs that report their state through the [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status). Use the pane label as the agent name. Only terminals count as panes.
+Rex lists agents that use its [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status). The pane label is the agent name. Only terminals count as panes.
 
 - Address another session's pane by `session/name` or block ID. A new `session` label creates a session. Cross-session focus requires Remote Control.
 - `rex_start` closes the pane on exit. `rex_run` keeps it open until `rex_close`.
-- `rex_run` uses `$SHELL -i -c` after shell hooks such as direnv. `wait_for` matches lines after `--- rex_run ---`. An earlier exit returns the command's exit status as an error.
+- `rex_run` uses `$SHELL -i -c` after shell hooks such as direnv. `wait_for` matches output after `--- rex_run ---`. If the command exits first, the call fails with its exit status.
 
-Nix links [panes.lua and worktree.lua](../rex) into `~/.config/rex`. Set `directory` in `~/.config/rex/worktree.json` to change the worktree root. The default path is `~/Developer/.rex/worktrees/<repository>/<branch>`.
+Nix links [panes.lua and worktree.lua](../rex) into `~/.config/rex`. Worktrees default to `~/Developer/.rex/worktrees/<repository>/<branch>`. Set `directory` in `~/.config/rex/worktree.json` to change the root.
 
 Use the Worktrees command palette or run `rex do ~/.config/rex/worktree.lua --action NAME`.
 
@@ -161,7 +159,7 @@ Use the Worktrees command palette or run `rex do ~/.config/rex/worktree.lua --ac
 
 ### `mcp-ancestors.ts`
 
-Trusted projects load `.mcp.json` files between the configured root and the session directory. Nearer files take precedence. `~/.pi/agent/mcp.json` overrides them all. Values support `${VAR}` and `${VAR:-default}`.
+In trusted projects, pi loads `.mcp.json` files between the configured root and the session directory. Nearer files take precedence. `~/.pi/agent/mcp.json` overrides all project files. Values support `${VAR}` and `${VAR:-default}`.
 
 | Key                  | Default | Meaning                                                       |
 | -------------------- | ------- | ------------------------------------------------------------- |
@@ -181,8 +179,8 @@ The first footer line shows the selected segments. The second shows other extens
 
 - Omit `talk`, `autoMode` or `fast` to hide its status. `cvp` shows the Anthropic catalog badge.
 - `tokens` counts input `↑` and output `↓` since your last message. `~` marks estimated output.
-- `cost` shows session cost and the subscription plan. Pi reads the Codex plan from its login token and the Anthropic plan from `claude auth status`, which uses the CLI login. Unknown plans retain their original names.
-- After `/login`, select a model to refresh the plan. `(sub)` means the plan is pending or unavailable, including with `--offline`. Lookup errors also show a warning.
+- `cost` shows session cost and plan. Pi reads the Codex plan from its login token and the Claude CLI plan from `claude auth status`. Unknown plans keep their original names.
+- After `/login`, select a model to refresh the plan. `(sub)` means the plan is pending or unavailable. Offline mode skips the lookup. Errors show a warning.
 
 | Key                   | Default                  | Meaning                                                                                                                                |
 | --------------------- | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
@@ -193,20 +191,9 @@ The first footer line shows the selected segments. The second shows other extens
 `/review [prompt]` opens the editor if you omit the prompt. Use `$name` to load a skill.
 
 - **Review only** reports findings without edits.
-- **Review and fix in a loop** lets the original session fix blockers. Fresh reviewers check each pass for regressions. Follow-ups and human callouts never trigger edits.
+- **Review & fix** lets the original session fix only blockers. Fresh reviewers verify each pass. The session model decides the verdict.
 
-`/end-review` stops the review and any active fix. New input, a model switch or a branch change does the same. Existing edits remain. A question stops the loop but stays open for your answer.
-
-#### Picker
-
-| Key          | Action                                                  |
-| ------------ | ------------------------------------------------------- |
-| Up / Down    | Select a row. Type to filter models.                    |
-| Left / Right | Adjust the selected value.                              |
-| Space        | Toggle the mode or an adversary.                        |
-| Tab          | Cycle thinking levels.                                  |
-| Enter / Esc  | Start or cancel the review.                             |
-| Ctrl+S       | Save defaults. Other changes apply only to this review. |
+`/end-review` cancels active work and keeps existing edits. New input, model switches and branch changes do the same. Questions stop the loop but stay open for your answer.
 
 #### Settings
 
@@ -214,13 +201,13 @@ The first footer line shows the selected segments. The second shows other extens
 | ------------------------------- | -------------------------- | -------------------------------------------------------------------------- |
 | `review.defaultMode`            | `"review"`                 | `"review"` or `"loop"`                                                     |
 | `review.primaryThinking`        | `"inherit"`                | Session level or a primary reviewer override                               |
-| `review.maxFixPasses`           | `5`                        | Fix passes per review                                                      |
-| `review.maxAttemptsPerFinding`  | `2`                        | Attempts per finding ID                                                    |
+| `review.maxFixPasses`           | `5`                        | Batches of automatic fixes per review                                      |
+| `review.maxAttemptsPerFinding`  | `2`                        | Attempts to fix the same issue across passes                               |
 | `review.adversaries.<provider>` | First available suggestion | List of `{ "model", "thinking" }` entries. Use `[]` for the primary alone. |
 
-Set either limit to `0` to disable it, but keep one enabled. Reviewers check the last pass. Remaining blockers prevent approval.
+`0` disables a limit. Keep at least one enabled. Hitting a limit never counts as approval.
 
-The session model decides the verdict. Adversaries inherit the session's thinking level unless you set `thinking`. Pi suggests the first available model or uses the primary alone.
+Adversaries inherit session thinking unless you set `thinking`. Pi uses the first available suggestion, or none.
 
 | Session provider         | Adversary preference                                       |
 | ------------------------ | ---------------------------------------------------------- |
@@ -228,13 +215,13 @@ The session model decides the verdict. Adversaries inherit the session's thinkin
 | `openai`, `openai-codex` | Fable                                                      |
 | Other                    | Fable, then Astra via Codex, then Astra via the OpenAI API |
 
-Reviewers share `maxConcurrent`. A separate agent runs skills marked `metadata.review-check: "true"` once per round. Setup errors stop the review.
+Reviewers share `maxConcurrent`. A separate agent runs `metadata.review-check: "true"` skills once per round. Setup errors stop the review.
 
-During fixes, auto mode trusts your original scope and mode selection, not reviewer output. Nix imports the rubric and fix instructions from [pi-review](https://github.com/earendil-works/pi-review).
+Auto mode trusts your scope and mode selection, not reviewer output. [pi-review](https://github.com/earendil-works/pi-review) supplies the rubric and fix instructions.
 
 ### `talk.ts`
 
-Toggle talk mode with `/talk` or Shift+Tab. Start pi with `--talk` to enable it. Each branch remembers its setting. Talk mode adds `talk.prompt` and blocks `talk.blockedTools`. Bash remains available. Toggling invalidates the prompt cache on models that cannot accept mid-conversation system messages.
+Toggle talk mode with `/talk` or Shift+Tab. Use `--talk` at startup. Each branch remembers its setting. Talk mode adds `talk.prompt` and blocks `talk.blockedTools`. Bash stays available. Toggling invalidates the prompt cache on models that reject mid-conversation system messages.
 
 | Key                 | Default             | Meaning                                        |
 | ------------------- | ------------------- | ---------------------------------------------- |
