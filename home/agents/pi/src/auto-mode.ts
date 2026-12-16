@@ -782,7 +782,7 @@ export default function (pi: ExtensionAPI) {
         done: (scope: string) => {
           items.push({
             id: `review:${ctx.sessionManager.getLeafId()}`,
-            text: `user: I chose Review and fix in a loop. Fix and verify blockers only within this scope: ${JSON.stringify(scope)}`,
+            text: `user: I chose Review & fix. Fix and verify blockers and follow-ups, including P3s, only within this scope: ${JSON.stringify(scope)}`,
           });
         },
       });

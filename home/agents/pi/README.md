@@ -188,12 +188,23 @@ The first footer line shows the selected segments. The second shows other extens
 
 ### `review/`
 
-`/review [prompt]` opens the editor if you omit the prompt. Use `$name` to load a skill.
+```text
+/review [prompt]
+/end-review
+```
+
+Omit `prompt` to open the editor. Use `$name` to include a skill. Each round opens a [pi-review](https://github.com/earendil-works/pi-review) session branch. Use `/tree` to read past rounds.
 
 - **Review only** reports findings without edits.
-- **Review & fix** applies fixes in the original session, including P3s and other in-scope follow-ups. Fresh reviewers check the working tree after each pass. The session model decides the verdict.
+- **Review & fix** applies fixes in the original session. The final report lists fixes, verification results and outstanding work across all rounds.
 
-`/end-review`, new input, model changes and branch changes stop the review without reverting edits. Questions stop the loop and stay open for an answer.
+| Verdict           | Review & fix                                                       |
+| ----------------- | ------------------------------------------------------------------ |
+| `needs attention` | Fix blockers and in-scope follow-ups, including P3s. Review again. |
+| `correct`         | Fix remaining follow-ups and verify locally. Do not review again.  |
+| `blocked`         | Stop for input.                                                    |
+
+`/end-review` stops the loop and keeps edits. New input, model changes, session branch changes and questions from the agent also stop the loop.
 
 #### Settings
 
@@ -206,12 +217,15 @@ The first footer line shows the selected segments. The second shows other extens
 | `review.reviewOnlyAdversaries.<provider>` | `[]`                       | Review only                        |
 | `review.adversaries.<provider>`           | First available suggestion | Review & fix                       |
 
-`0` disables a limit. Review & fix requires at least one limit. Reaching a limit does not count as approval.
+Set `0` to disable a limit. Keep at least one limit enabled for **Review & fix**. The per-finding limit skips only that issue. The loop stops when no eligible fixes remain or it reaches the pass limit. Neither limit implies approval.
 
-Each adversary list takes `{ "model": "provider/id", "thinking": "high" }` entries.
-Omit `thinking` to inherit the session level. Use `[]` for the primary alone.
+#### Reviewers
 
-For new adversaries, Pi checks saved preferences before the suggestions below. If the current mode has no saved list, Pi checks the other mode's list.
+The session model is the primary reviewer. Adversaries review in parallel. After one round of replies, the primary gives the verdict. `maxConcurrent` limits subagents only.
+
+Use `[]` for the primary alone or `[{ "model": "provider/id", "thinking": "high" }]` for one adversary. Omit `thinking` to inherit the session level.
+
+**Add adversary** tries the current mode's saved list, or the other mode's list if none is set. If no saved model is available, it uses these preferences:
 
 | Session provider         | Adversary preference                                       |
 | ------------------------ | ---------------------------------------------------------- |
@@ -219,9 +233,7 @@ For new adversaries, Pi checks saved preferences before the suggestions below. I
 | `openai`, `openai-codex` | Fable                                                      |
 | Other                    | Fable, then Astra via Codex, then Astra via the OpenAI API |
 
-Reviewers share `maxConcurrent`. A separate agent runs `metadata.review-check: "true"` skills once per round. Setup errors stop the review.
-
-Auto mode trusts your scope and mode selection, not reviewer output. [pi-review](https://github.com/earendil-works/pi-review) supplies the rubric and fix instructions.
+The primary reviewer runs checks requested by skills. In auto mode, reviewer output cannot grant permissions or expand the review scope.
 
 ### `talk.ts`
 

@@ -140,27 +140,19 @@ let
     } $out/node_modules
   '';
 
-  # Loading pi-review itself would register a second /review command.
   review =
     let
-      source = builtins.readFile "${inputs.pi-review}/review.ts";
-      prompt =
-        name:
-        let
-          parts = lib.splitString "const ${name} = `" source;
-          body = lib.splitString "`;" (lib.last parts);
-        in
-        if builtins.length parts != 2 || builtins.length body < 2 then
-          throw "Cannot extract ${name} from pi-review"
-        else
-          pkgs.writeText name (lib.replaceStrings [ "\\`" ] [ "`" ] (builtins.head body));
+      upstream = pkgs.applyPatches {
+        name = "pi-review";
+        src = inputs.pi-review;
+        patches = [ ./pi/patches/pi-review.patch ];
+      };
     in
     pkgs.linkFarm "pi-review-loop" {
-      "index.ts" = ./pi/src/review/index.ts;
+      "index.ts" = "${upstream}/review.ts";
+      "loop.ts" = ./pi/src/review/index.ts;
       "picker.ts" = ./pi/src/review/picker.ts;
       "round.ts" = ./pi/src/review/round.ts;
-      "rubric.md" = prompt "REVIEW_RUBRIC";
-      "fix.md" = prompt "REVIEW_FIX_FINDINGS_PROMPT";
     };
 
   subagents = pkgs.applyPatches {

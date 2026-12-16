@@ -1,6 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { SubagentsService } from "@gotgenes/pi-subagents";
 
+import { formatProgramStatus } from "@earendil-works/pi-tui";
 import { getSubagentsService } from "@gotgenes/pi-subagents";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
@@ -26,8 +27,6 @@ const ASK_RULE = `Use ${ASK_TOOL} only for unresolved choices you cannot make yo
 
 const paneId = multiplexer === "herdr" ? process.env.HERDR_PANE_ID : undefined;
 
-// Pi reports open dialogs as working and pending background work as done.
-// Override OSC 7501 only after pi starts reporting. Restore the last report when the override ends.
 const reportsStatus = multiplexer === "rex";
 
 // Pi's own reports omit `id`.
@@ -37,6 +36,14 @@ const REPORT_PREFIX = "\u001B]7501;state=";
 const PENDING_CHECK_MS = 2000;
 
 const MAX_TIMED_OUT_CHECKS = 5;
+
+const ReviewStatus = Type.Object({
+  state: Type.Enum(["working", "idle", "done", "blocked", "error"]),
+  message: Type.String(),
+});
+
+let reviewReport: string | undefined;
+let reviewResult: string | undefined;
 
 let piReport: string | undefined;
 
@@ -50,20 +57,29 @@ let timedOutChecks = 0;
 
 let owner: { session: string; subagents: SubagentsService | undefined } | undefined;
 
-// Bypass the watcher so it cannot intercept its own reports.
 let writeRaw: ((chunk: string) => boolean) | undefined;
 
 let unwatch: (() => void) | undefined;
 
 let notifyReady: (() => void) | undefined;
 
-function report(state: "working" | "blocked" | "error", message: string): string {
-  return `${REPORT_PREFIX}${state}:app=pi:msg=${Buffer.from(message).toString("base64")}\u001B\\`;
+function report(state: "working" | "blocked" | "error" | "idle" | "done", message: string): string {
+  return formatProgramStatus({ state, app: "pi", message });
 }
 
-// Dialogs take priority over pending work.
+function reviewNeedsInput() {
+  return (
+    reviewResult?.startsWith(`${REPORT_PREFIX}blocked`) ||
+    reviewResult?.startsWith(`${REPORT_PREFIX}error`)
+  );
+}
+
 function shownReport(): string | undefined {
-  return blockedReport ?? pendingReport ?? piReport;
+  if (blockedReport || !resting()) {
+    return blockedReport ?? piReport;
+  }
+
+  return reviewNeedsInput() ? reviewResult : (pendingReport ?? reviewResult ?? piReport);
 }
 
 function stopPendingChecks(): void {
@@ -73,7 +89,6 @@ function stopPendingChecks(): void {
   timedOutChecks = 0;
 }
 
-// A timeout here must not escape the timer or stdout.write.
 function currentWork(
   session: string,
   subagents: SubagentsService | undefined,
@@ -96,7 +111,6 @@ function keepChecking(): void {
   }
 }
 
-// Do not report completion when the check fails.
 function waitOnUnknown(): void {
   timedOutChecks++;
 
@@ -112,12 +126,28 @@ function waitOnUnknown(): void {
   keepChecking();
 }
 
-// Keep the original status after cancellation or failure.
-function checkPending(): void {
-  const done = piReport?.startsWith(`${REPORT_PREFIX}done`) === true;
+function resting(): boolean {
+  return (
+    piReport !== undefined &&
+    (piReport.startsWith(`${REPORT_PREFIX}idle`) || piReport.startsWith(`${REPORT_PREFIX}done`))
+  );
+}
 
-  const work =
-    owner !== undefined && done ? currentWork(owner.session, owner.subagents) : undefined;
+function checkPending(): void {
+  if (!owner || !resting()) {
+    stopPendingChecks();
+
+    return;
+  }
+
+  if (reviewReport) {
+    stopPendingChecks();
+    pendingReport = reviewReport;
+
+    return;
+  }
+
+  const work = currentWork(owner.session, owner.subagents);
 
   if (work === undefined) {
     stopPendingChecks();
@@ -137,21 +167,52 @@ function checkPending(): void {
 }
 
 function recheckPending(): void {
-  const before = shownReport();
+  refreshPending(shownReport());
+}
+
+function refreshPending(before: string | undefined): void {
   const waited = pendingReport !== undefined;
 
   checkPending();
 
-  // No new run will send the ready notification.
-  if (waited && pendingReport === undefined) {
+  const shown = shownReport();
+
+  if (waited && shown?.startsWith(`${REPORT_PREFIX}done`)) {
     notifyReady?.();
   }
-
-  const shown = shownReport();
 
   if (shown !== undefined && shown !== before) {
     writeRaw?.(shown);
   }
+}
+
+function watchWork(pi: ExtensionAPI) {
+  const channels = ["created", "started", "resuming", "completed", "failed", "resumed"];
+  const off = channels.map((channel) => pi.events.on(`subagents:${channel}`, recheckPending));
+
+  off.push(
+    pi.events.on("review:status", (event) => {
+      Value.Assert(ReviewStatus, event);
+      const before = shownReport();
+      const status = report(event.state, event.message);
+
+      if (event.state === "working" && piReport?.startsWith(`${REPORT_PREFIX}error`)) {
+        piReport = report("idle", "");
+      }
+
+      reviewReport = event.state === "working" ? status : undefined;
+      // Pi sends its own done report after the agent_settled handlers run.
+      reviewResult = reviewReport ? undefined : status;
+
+      refreshPending(before);
+    }),
+  );
+
+  return () => {
+    for (const unsubscribe of off) {
+      unsubscribe();
+    }
+  };
 }
 
 function reportFor(chunk: string | Uint8Array): string | Uint8Array {
@@ -161,6 +222,10 @@ function reportFor(chunk: string | Uint8Array): string | Uint8Array {
 
   piReport = chunk;
 
+  if (!resting() || !reviewNeedsInput()) {
+    reviewResult = undefined;
+  }
+
   if (chunk.startsWith(`${REPORT_PREFIX}clear`)) {
     stopPendingChecks();
 
@@ -169,7 +234,7 @@ function reportFor(chunk: string | Uint8Array): string | Uint8Array {
 
   checkPending();
 
-  return blockedReport ?? pendingReport ?? chunk;
+  return shownReport() ?? chunk;
 }
 
 function watchReports(): void {
@@ -257,8 +322,6 @@ async function herdrJson<T>(pi: ExtensionAPI, args: string[]): Promise<T | undef
   }
 }
 
-// Herdr skips the focused tab. Check each time because panes move.
-// Notify locally if the focus check fails.
 async function herdrSkips(pi: ExtensionAPI, pane: string): Promise<boolean> {
   const info = await herdrJson<PaneInfo>(pi, ["pane", "get", pane]);
   const { tab_id: tab, workspace_id: workspaceId } = info?.result?.pane ?? {};
@@ -310,8 +373,9 @@ function watched(ctx: ExtensionContext): boolean {
 
 export default function (pi: ExtensionAPI) {
   let config: Config | undefined;
+  let unwatchWork: (() => void) | undefined;
   let prompt: string | undefined;
-  // Timers can outlive the session. Accessing ctx after shutdown throws.
+  // Timer callbacks cannot read ctx after shutdown.
   let busy = false;
   let live = true;
 
@@ -325,12 +389,15 @@ export default function (pi: ExtensionAPI) {
     // Child sessions replace the shared subagent service.
     owner = { session: ctx.sessionManager.getSessionId(), subagents: getSubagentsService() };
 
+    // Pi sends its initial idle report before session_start.
+    piReport ??= report("idle", "");
+    unwatchWork = watchWork(pi);
+
     if (unwatch === undefined) {
       watchReports();
     }
   });
 
-  // Only the terminal owner may intercept reports. Subagents share this module.
   pi.on("session_shutdown", async (_event, ctx) => {
     live = false;
 
@@ -338,6 +405,9 @@ export default function (pi: ExtensionAPI) {
       return;
     }
 
+    unwatchWork?.();
+    reviewReport = undefined;
+    reviewResult = undefined;
     stopPendingChecks();
     notifyReady = undefined;
     unwatch?.();
@@ -348,7 +418,11 @@ export default function (pi: ExtensionAPI) {
     blockedReport = undefined;
   });
 
-  pi.on("agent_start", async () => {
+  pi.on("agent_start", async (_event, ctx) => {
+    if (!watched(ctx)) {
+      return;
+    }
+
     busy = true;
     notifyReady = undefined;
   });
@@ -362,7 +436,6 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("ui_prompt_start", async (event, ctx) => {
-    // An idle dialog, such as /fast, came from the user.
     if (config === undefined || !watched(ctx) || ctx.isIdle()) {
       return;
     }
@@ -402,9 +475,8 @@ export default function (pi: ExtensionAPI) {
     const current = config;
     let notified = false;
 
-    // recheckPending notifies when the work ends.
     const ready = (): boolean => {
-      if (!live || busy || notified || pendingReport !== undefined) {
+      if (!live || busy || notified || pendingReport !== undefined || reviewNeedsInput()) {
         return false;
       }
 

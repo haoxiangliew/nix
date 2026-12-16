@@ -48,7 +48,7 @@ const Config = Type.Object(
 
 type Config = Static<typeof Config>;
 
-export type FixLimits = Pick<Config, "maxFixPasses" | "maxAttemptsPerFinding">;
+type FixLimits = Pick<Config, "maxFixPasses" | "maxAttemptsPerFinding">;
 
 const fable: Adversary = { model: "anthropic/claude-fable-5-2" };
 
@@ -152,7 +152,7 @@ function rowHints(row: Row, others: Adversary[]) {
   }
 
   if (row === "mode") {
-    return ["←→ mode", "Enter toggle"];
+    return ["Enter toggle"];
   }
 
   if (isModel(row) && !others[row]) {
@@ -160,12 +160,12 @@ function rowHints(row: Row, others: Adversary[]) {
   }
 
   if (row === "primary" || isModel(row)) {
-    const thinking = ["←→ thinking", keyText("app.thinking.cycle") + " cycle"];
-
-    return row === "primary" ? thinking : ["Enter change model", ...thinking, "Backspace remove"];
+    return row === "primary"
+      ? ["+/- thinking"]
+      : ["Enter change model", "+/- thinking", "Backspace remove"];
   }
 
-  return ["←→ adjust"];
+  return ["+/- adjust"];
 }
 
 async function pickSettings(
@@ -233,11 +233,14 @@ async function pickSettings(
     ctx.ui.notify("Review defaults saved.");
   }
 
+  function toggleMode() {
+    config.defaultMode = config.defaultMode === "review" ? "loop" : "review";
+    others = drafts[config.defaultMode];
+    row = "start";
+  }
+
   function adjust(step: number) {
-    if (row === "mode") {
-      config.defaultMode = config.defaultMode === "review" ? "loop" : "review";
-      others = drafts[config.defaultMode];
-    } else if (row === "primary") {
+    if (row === "primary") {
       config.primaryThinking = cycle(config.primaryThinking, step, session);
     } else if (row === "maxFixPasses" || row === "maxAttemptsPerFinding") {
       config[row] = Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, config[row] + step));
@@ -246,6 +249,20 @@ async function pickSettings(
       const level = cycle(target.thinking ?? "inherit", step, session);
       target.thinking = level === "inherit" ? undefined : level;
       changed.add(config.defaultMode);
+    }
+  }
+
+  function editRow(data: string, cursor: number) {
+    if (matchesKey(data, "backspace") && isModel(row) && others[row]) {
+      others.splice(row, 1);
+      changed.add(config.defaultMode);
+      row = rows()[cursor] ?? "start";
+    } else if (matchesKey(data, "tab")) {
+      toggleMode();
+    } else if (matchesKey(data, "-")) {
+      adjust(-1);
+    } else if (matchesKey(data, "+")) {
+      adjust(1);
     }
   }
 
@@ -339,6 +356,7 @@ async function pickSettings(
 
         function help(key: Row, width: number) {
           const lines = footer(theme, width, [
+            "Tab switch mode",
             "↑↓ navigate",
             ...rowHints(key, others),
             keyText("app.models.save") + " save defaults",
@@ -361,23 +379,25 @@ async function pickSettings(
           for (const key of options.slice(start, start + 9)) {
             const [label, value] = fields(key, Math.max(1, width - column - 2));
 
+            const padded = label.padEnd(column);
+
             const left =
               key === row
-                ? accent("→ " + theme.bold(label.padEnd(column)))
-                : "  " + muted(label.padEnd(column));
+                ? accent("→ " + theme.bold(padded))
+                : "  " + (key === "mode" ? theme.bold(padded) : muted(padded));
 
             if (key === "primary") {
               const heading = "  Reviewers";
               lines.push(
                 "",
-                muted(
+                theme.bold(
                   width >= column + 25
                     ? heading.padEnd(column + 4 + modelColumn(width - column - 2)) + "Thinking"
                     : heading,
                 ),
               );
             } else if (key === "maxFixPasses") {
-              lines.push("", muted("  Fix limits"));
+              lines.push("", theme.bold("  Fix limits"));
             } else if (key === "start") {
               lines.push("");
             }
@@ -398,24 +418,7 @@ async function pickSettings(
           } else if (isModel(row)) {
             done(row);
           } else if (row === "mode") {
-            adjust(1);
-          }
-        }
-
-        function editRow(data: string, cursor: number) {
-          if (matchesKey(data, "backspace") && isModel(row) && others[row]) {
-            others.splice(row, 1);
-            changed.add(config.defaultMode);
-            row = rows()[cursor] ?? "start";
-          } else if (matchesKey(data, "left")) {
-            adjust(-1);
-          } else if (matchesKey(data, "right")) {
-            adjust(1);
-          } else if (
-            (row === "primary" || isModel(row)) &&
-            keys.matches(data, "app.thinking.cycle")
-          ) {
-            adjust(1);
+            toggleMode();
           }
         }
 
@@ -532,6 +535,7 @@ export async function chooseReview(
 
   const { config, others } = choice;
   const { primaryThinking, maxFixPasses, maxAttemptsPerFinding } = config;
+  checkSelection(ctx, primary, others);
 
   const reviewers = [
     { model: primary, thinking: primaryThinking === "inherit" ? session : primaryThinking },
@@ -545,6 +549,20 @@ export async function chooseReview(
     maxFixPasses,
     maxAttemptsPerFinding,
   };
+}
+
+function checkSelection(ctx: ExtensionContext, primary: string, others: Adversary[]) {
+  if (!ctx.model || modelId(ctx.model) !== primary || !ctx.isIdle() || ctx.hasPendingMessages()) {
+    throw new Error("Session changed. Run /review again.");
+  }
+
+  const available = new Set(ctx.modelRegistry.getAvailable().map(modelId));
+
+  for (const { model } of others) {
+    if (!available.has(model)) {
+      throw new Error(`Reviewer unavailable: ${model}`);
+    }
+  }
 }
 
 function showEditor(pi: ExtensionAPI, ctx: ExtensionContext) {

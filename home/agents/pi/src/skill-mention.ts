@@ -120,23 +120,13 @@ function expand(pi: ExtensionAPI, text: string) {
     return `${space}${name}`;
   });
 
-  const blocks: string[] = [];
-  const checks: string[] = [];
+  const blocks = Array.from(used, ([name, path]) => {
+    const { body } = parseFrontmatter(readFileSync(path, "utf8"));
 
-  for (const [name, path] of used) {
-    const { frontmatter, body } = parseFrontmatter<{ metadata?: { "review-check"?: string } }>(
-      readFileSync(path, "utf8"),
-    );
+    return formatSkillBlock(name, path, body.trim());
+  });
 
-    const block = formatSkillBlock(name, path, body.trim());
-    blocks.push(block);
-
-    if (frontmatter.metadata?.["review-check"] === "true") {
-      checks.push(block);
-    }
-  }
-
-  return { text: stripped, blocks, checks };
+  return { text: stripped, blocks };
 }
 
 export default function (pi: ExtensionAPI) {

@@ -1,0 +1,181 @@
+--- a/review.ts
++++ b/review.ts
+@@ -42,0 +43 @@
++import { createReviewLoop } from "./loop.ts";
+@@ -132,0 +134 @@
++	| { type: "custom"; focus: string }
+@@ -521,0 +524,2 @@
++		case "custom":
++			return target.focus;
+@@ -545,0 +550,2 @@
++		case "custom":
++			return "custom review";
+@@ -1086 +1092 @@
+-		options?: { extraInstruction?: string },
++		options?: { extraInstruction?: string; signal?: AbortSignal },
+@@ -1096,4 +1102,4 @@
+-			// Store current position (where we'll return to).
+-			// In an empty session there is no leaf yet, so create a lightweight anchor first.
+-			let originId = ctx.sessionManager.getLeafId() ?? undefined;
+-			if (!originId) {
++			// Pi navigates to the parent of a user or custom message.
++			const leaf = ctx.sessionManager.getLeafEntry();
++			let originId = leaf?.id;
++			if (!leaf || leaf.type === "custom_message" || (leaf.type === "message" && leaf.message.role === "user")) {
+@@ -1112,3 +1118 @@
+-			// Find the first user message in the session.
+-			// If none exists (e.g. brand-new session), we'll stay on the current leaf.
+-			const entries = ctx.sessionManager.getEntries();
++			const entries = ctx.sessionManager.getBranch();
+@@ -1116 +1120 @@
+-				(e) => e.type === "message" && e.message.role === "user",
++				(e) => e.type === "custom_message" || (e.type === "message" && e.message.role === "user"),
+@@ -1120,2 +1124 @@
+-				// Navigate to first user message to create a new branch from that point
+-				// Label it as "code-review" so it's visible in the tree
++				const draft = ctx.ui.getEditorText();
+@@ -1123 +1126 @@
+-					const result = await ctx.navigateTree(firstUserMessage.id, { summarize: false, label: "code-review" });
++					const result = await ctx.navigateTree(firstUserMessage.id, { summarize: false });
+@@ -1135,2 +1138 @@
+-				// Clear the editor (navigating to user message fills it with the message text)
+-				ctx.ui.setEditorText("");
++				if (!draft.trim()) ctx.ui.setEditorText(draft);
+@@ -1171 +1173,2 @@
+-		// Send as a user message that triggers a turn
++		await ctx.waitForIdle();
++		if (options?.signal?.aborted || ctx.hasPendingMessages()) return false;
+@@ -1306,90 +1308,0 @@
+-	// Register the /review command
+-	pi.registerCommand("review", {
+-		description: "Review code changes (PR, uncommitted, branch, commit, or folder)",
+-		handler: async (args, ctx) => {
+-			if (!ctx.hasUI) {
+-				ctx.ui.notify("Review requires interactive mode", "error");
+-				return;
+-			}
+-
+-			// Check if we're already in a review
+-			if (reviewOriginId) {
+-				ctx.ui.notify("Already in a review. Use /end-review to finish first.", "warning");
+-				return;
+-			}
+-
+-			// Check if we're in a git repository
+-			const { code } = await pi.exec("git", ["rev-parse", "--git-dir"]);
+-			if (code !== 0) {
+-				ctx.ui.notify("Not a git repository", "error");
+-				return;
+-			}
+-
+-			// Try to parse direct arguments
+-			let target: ReviewTarget | null = null;
+-			let fromSelector = false;
+-			let extraInstruction: string | undefined;
+-			const parsed = parseArgs(args);
+-			if (parsed.error) {
+-				ctx.ui.notify(parsed.error, "error");
+-				return;
+-			}
+-			extraInstruction = parsed.extraInstruction?.trim() || undefined;
+-
+-			if (parsed.target) {
+-				if (parsed.target.type === "pr") {
+-					// Handle PR checkout (async operation)
+-					target = await handlePrCheckout(ctx, parsed.target.ref);
+-					if (!target) {
+-						ctx.ui.notify("PR review failed. Returning to review menu.", "warning");
+-					}
+-				} else {
+-					target = parsed.target;
+-				}
+-			}
+-
+-			// If no args or invalid args, show selector
+-			if (!target) {
+-				fromSelector = true;
+-			}
+-
+-			while (true) {
+-				if (!target && fromSelector) {
+-					target = await showReviewSelector(ctx);
+-				}
+-
+-				if (!target) {
+-					ctx.ui.notify("Review cancelled", "info");
+-					return;
+-				}
+-
+-				// Determine if we should use fresh session mode
+-				// Check if this is a new session (no messages yet)
+-				const entries = ctx.sessionManager.getEntries();
+-				const messageCount = entries.filter((e) => e.type === "message").length;
+-
+-				// In an empty session, default to fresh review mode so /end-review works consistently.
+-				let useFreshSession = messageCount === 0;
+-
+-				if (messageCount > 0) {
+-					// Existing session - ask user which mode they want
+-					const choice = await ctx.ui.select("Start review in:", ["Empty branch", "Current session"]);
+-
+-					if (choice === undefined) {
+-						if (fromSelector) {
+-							target = null;
+-							continue;
+-						}
+-						ctx.ui.notify("Review cancelled", "info");
+-						return;
+-					}
+-
+-					useFreshSession = choice === "Empty branch";
+-				}
+-
+-				await executeReview(ctx, target, useFreshSession, { extraInstruction });
+-				return;
+-			}
+-		},
+-	});
+-
+@@ -1457,0 +1371 @@
++		shouldFix?: () => boolean;
+@@ -1489,0 +1404 @@
++		preserveIds: boolean,
+@@ -1511 +1426,3 @@
+-				customInstructions: REVIEW_SUMMARY_PROMPT,
++				customInstructions: preserveIds
++					? `${REVIEW_SUMMARY_PROMPT}\n\nKeep the primary reviewer's exact finding IDs in Findings and Fix Queue. Use the final verdict, not preliminary reports.`
++					: REVIEW_SUMMARY_PROMPT,
+@@ -1553 +1470 @@
+-		const summaryResult = await navigateWithSummary(ctx, originId, options.showSummaryLoader ?? false);
++		const summaryResult = await navigateWithSummary(ctx, originId, options.showSummaryLoader ?? false, action === "returnAndFix" && !!options.shouldFix);
+@@ -1572 +1489 @@
+-			if (!ctx.ui.getEditorText().trim()) {
++			if (notifySuccess && !ctx.ui.getEditorText().trim()) {
+@@ -1580,0 +1498 @@
++		if (options.shouldFix && !options.shouldFix()) return "cancelled";
+@@ -1628,0 +1547,23 @@
++	const loop = createReviewLoop(pi, {
++		rubric: REVIEW_RUBRIC,
++		fixPrompt: REVIEW_FIX_FINDINGS_PROMPT,
++		start: (ctx, focus, signal) => executeReview(ctx, { type: "custom", focus }, true, { signal }),
++		finish: (ctx, action, shouldFix) => executeEndReviewAction(ctx, action, { notifySuccess: false, shouldFix }),
++	});
++
++	pi.registerCommand("review", {
++		description: "Review once or run the review and fix loop",
++		handler: async (args, ctx) => {
++			if (!ctx.hasUI) {
++				ctx.ui.notify("Review requires interactive mode", "error");
++				return;
++			}
++
++			if (getActiveReviewOrigin(ctx)) {
++				ctx.ui.notify("Already in a review. Use /end-review to finish first.", "warning");
++				return;
++			}
++			await loop.start(args, ctx);
++		},
++	});
++
+@@ -1632,0 +1574 @@
++			if (await loop.cancel()) return;

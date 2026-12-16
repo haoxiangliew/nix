@@ -2,8 +2,6 @@
 name: ts-antislop
 description: Check TypeScript and JavaScript with anti-slop.
 disable-model-invocation: true
-metadata:
-  review-check: "true"
 ---
 
 Never install anti-slop in the project. If the current review includes results, use them and skip setup and lint.
