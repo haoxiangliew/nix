@@ -395,6 +395,7 @@ in
               ask_user_question = "allow";
               web_enable = "allow";
               skill = "allow";
+              review_report = "allow";
               review_verdict = "allow";
               review_fixes = "allow";
 

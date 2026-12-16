@@ -21,6 +21,7 @@ The build fails if an update breaks a patch in `patches/`.
 - `pi-subagents.patch` changes [pi-subagents](https://www.npmjs.com/package/@gotgenes/pi-subagents):
   - Explore defaults to the newest Haiku.
   - The review loop collects results without starting extra turns.
+  - `spawn` can give one child extra registered tools, such as `review_report`.
   - A fuzzy model name, such as `sonnet`, picks the newest match.
 - `pi-review.patch` runs [pi-review](https://github.com/earendil-works/pi-review)'s `/review` through `review/`.
 - `pi-permission-system.patch` lets `auto-mode.ts` allow requests outside the project.
@@ -202,6 +203,8 @@ Omit `prompt` to open the editor. Use `$name` to include a skill. Each review ru
 | `needs attention` | Fix blockers and in-scope follow-ups, including P3s. Review again. |
 | `correct`         | Fix remaining follow-ups and verify locally. Do not review again.  |
 
+Each later review rechecks the previous review's findings by ID and sees earlier dismissals with their evidence. It isn't told what the fix pass changed.
+
 In **Review & fix**, the agent reports each step with `review_verdict` or `review_fixes`. A step waits for its background tasks and subagents, and accepts no report until they finish.
 
 The status line shows `review · <round> · <step> · <n> fixed` while the loop runs.
@@ -232,6 +235,8 @@ Set `0` to disable a limit. Keep at least one limit enabled for **Review & fix**
 #### Reviewers
 
 The session model is the primary reviewer. Adversaries review in parallel. After one round of replies, the primary gives the verdict. `maxConcurrent` limits subagents only.
+
+Adversaries submit each report and reply with `review_report`, listing the IDs of the findings they raise. In **Review & fix**, the verdict must queue or dismiss each of those findings, and a dismissal cites `path:line`.
 
 Use `[]` for the primary alone or `[{ "model": "provider/id", "thinking": "high" }]` for one adversary. Omit `thinking` to inherit the session level.
 

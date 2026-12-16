@@ -6,11 +6,20 @@ import { Value } from "typebox/value";
 
 import { writePrivateFile } from "../lib/core/index.ts";
 
+const FindingId = Type.String({ pattern: "^[a-z0-9][a-z0-9-]{0,79}$" });
+
+const Dismissal = Type.Object({
+  id: FindingId,
+  evidence: Type.String({
+    pattern: "\\S+:\\d+",
+    description: "Why the finding does not apply, citing path:line",
+  }),
+});
+
+export type Dismissal = Static<typeof Dismissal>;
+
 export const FindingIds = (description: string) =>
-  Type.Array(Type.String({ pattern: "^[a-z0-9][a-z0-9-]{0,79}$" }), {
-    uniqueItems: true,
-    description,
-  });
+  Type.Array(FindingId, { uniqueItems: true, description });
 
 export const Plan = Type.Object({
   verdict: Type.Enum(["correct", "needs attention"], {
@@ -18,6 +27,9 @@ export const Plan = Type.Object({
   }),
   ids: FindingIds(
     "Actionable finding IDs in priority order, including P3s. Exclude dismissals and callouts.",
+  ),
+  dismissed: Type.Optional(
+    Type.Array(Dismissal, { description: "Other reviewers' findings you will not fix" }),
   ),
 });
 
@@ -28,6 +40,8 @@ const Strings = Type.Array(Type.String());
 
 const Round = Type.Object({
   round: Type.Number(),
+  findings: Type.Optional(Strings),
+  dismissed: Type.Optional(Type.Array(Dismissal)),
   review: Type.Optional(Type.String()),
   // Set when the fix pass ends, even without prose.
   fixes: Type.Optional(Type.String()),

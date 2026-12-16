@@ -1,7 +1,7 @@
 diff --git a/src/config/default-agents.ts b/src/config/default-agents.ts
 --- a/src/config/default-agents.ts
 +++ b/src/config/default-agents.ts
-@@ -33,7 +33,7 @@
+@@ -33,7 +33,7 @@ export const DEFAULT_AGENTS: Map<string, AgentConfig> = new Map([
        description: "Fast codebase exploration agent (read-only)",
        toolGuideline: "- Use Explore for codebase searches and code understanding.",
        toolNames: READ_ONLY_TOOLS,
@@ -10,10 +10,113 @@ diff --git a/src/config/default-agents.ts b/src/config/default-agents.ts
        systemPrompt: `# CRITICAL: READ-ONLY MODE - NO FILE MODIFICATIONS
  You are a file search specialist. You excel at thoroughly navigating and exploring codebases.
  Your role is EXCLUSIVELY to search and analyze existing code. You do NOT have access to file editing tools.
+diff --git a/src/lifecycle/create-subagent-session.ts b/src/lifecycle/create-subagent-session.ts
+--- a/src/lifecycle/create-subagent-session.ts
++++ b/src/lifecycle/create-subagent-session.ts
+@@ -186,6 +186,8 @@ export interface CreateSubagentSessionParams {
+   parentSession?: ParentSessionInfo;
+   model?: Model<any>;
+   thinkingLevel?: ThinkingLevel;
++  /** Registered tools the caller adds to the agent's own list. */
++  tools?: string[];
+   /**
+    * Records a question the child declares with `ask_parent`. Supplied for every
+    * child; its absence installs no ask-back tool.
+@@ -305,7 +307,7 @@ export async function createSubagentSession(
+     settingsManager: sessionSettings,
+     modelRegistry: snapshot.modelRegistry,
+     model: cfg.model,
+-    tools: [...toolNames, ...childTools.map((tool) => tool.name)],
++    tools: [...toolNames, ...(params.tools ?? []), ...childTools.map((tool) => tool.name)],
+     customTools: childTools,
+     excludeTools: EXCLUDED_TOOL_NAMES,
+     resourceLoader: loader,
+diff --git a/src/lifecycle/subagent-manager.ts b/src/lifecycle/subagent-manager.ts
+--- a/src/lifecycle/subagent-manager.ts
++++ b/src/lifecycle/subagent-manager.ts
+@@ -206,6 +206,7 @@ export interface AgentSpawnConfig {
+   bypassQueue?: boolean;
+   /** Parent abort signal - when aborted, the subagent is also stopped. */
+   signal?: AbortSignal;
++  tools?: string[];
+   /** Per-subagent lifecycle observer — replaces onSessionCreated callback. */
+   observer?: SubagentLifecycleObserver;
+   /** Parent session identity - grouped fields that travel together from the tool boundary. */
+@@ -375,6 +376,7 @@ export class SubagentManager {
+         model: options.model,
+         maxTurns: options.maxTurns,
+         thinkingLevel: options.thinkingLevel,
++        tools: options.tools,
+         parentSession: options.parentSession,
+         signal: options.signal,
+       },
+diff --git a/src/lifecycle/subagent.ts b/src/lifecycle/subagent.ts
+--- a/src/lifecycle/subagent.ts
++++ b/src/lifecycle/subagent.ts
+@@ -106,6 +106,7 @@ export interface SubagentExecution {
+ 	model?: Model<any>;
+ 	maxTurns?: number;
+ 	thinkingLevel?: ThinkingLevel;
++	tools?: string[];
+ 	parentSession?: ParentSessionInfo;
+ 	signal?: AbortSignal;
+ }
+@@ -424,6 +425,7 @@ export class Subagent {
+ 				parentSession: this.execution.parentSession,
+ 				model: this.execution.model,
+ 				thinkingLevel: this.execution.thinkingLevel,
++				tools: this.execution.tools,
+ 				// The session outlives this run, so a question goes to whichever run is
+ 				// under way when the child asks it.
+ 				askParent: (question) => { this.currentRun.setPendingQuestion(question); },
+diff --git a/src/service/service-adapter.ts b/src/service/service-adapter.ts
+--- a/src/service/service-adapter.ts
++++ b/src/service/service-adapter.ts
+@@ -71,6 +71,7 @@ export class SubagentsServiceAdapter implements SubagentsService {
+       thinkingLevel: this.resolveThinkingLevel(options?.thinkingLevel),
+       inheritContext: options?.inheritContext,
+       bypassQueue: options?.bypassQueue,
++      tools: options?.tools,
+       // A caller that names `foreground` has committed; one that omits it has
+       // not, so the agent's own frontmatter decides and background is the
+       // SDK-door default.
+@@ -81,6 +82,20 @@ export class SubagentsServiceAdapter implements SubagentsService {
+     });
+   }
+ 
++  // A completion notification would start an extra turn.
++  async claimResult(id: string): Promise<SubagentRecord> {
++    const record = this.manager.getRecord(id);
++    if (!record) throw new Error(`Unknown subagent: ${id}`);
++    record.claim();
++    await record.promise;
++    return toSubagentRecord(record);
++  }
++
++  // A resumed run has its own consumption state.
++  consumeResult(id: string): void {
++    this.manager.getRecord(id)?.markConsumed();
++  }
++
+   getRecord(id: string): SubagentRecord | undefined {
+     const record = this.manager.getRecord(id);
+     return record ? toSubagentRecord(record) : undefined;
+diff --git a/src/service/service.ts b/src/service/service.ts
+--- a/src/service/service.ts
++++ b/src/service/service.ts
+@@ -131,6 +131,8 @@ export interface SpawnOptions {
+   inheritContext?: boolean;
+   foreground?: boolean;
+   bypassQueue?: boolean;
++  /** Registered tools added to the agent's own list for this child. */
++  tools?: string[];
+ }
+ 
+ /** The public service contract for cross-extension subagent access. */
 diff --git a/src/session/model-resolver.ts b/src/session/model-resolver.ts
 --- a/src/session/model-resolver.ts
 +++ b/src/session/model-resolver.ts
-@@ -95,6 +95,7 @@
+@@ -95,6 +95,7 @@ export function resolveModel(
   * Score each candidate model — prefer exact id match > id contains > name
   * contains > provider+id contains — and return the best match at or above
   * the acceptance threshold (20), or undefined if nothing scores high enough.
@@ -21,7 +124,7 @@ diff --git a/src/session/model-resolver.ts b/src/session/model-resolver.ts
   */
  function findBestFuzzyMatch(all: Model<any>[], query: string): Model<any> | undefined {
    let bestMatch: Model<any> | undefined;
-@@ -109,7 +110,7 @@
+@@ -109,14 +110,14 @@ function findBestFuzzyMatch(all: Model<any>[], query: string): Model<any> | unde
      if (id === query || full === query) {
        score = 100; // exact
      } else if (id.includes(query) || full.includes(query)) {
@@ -30,7 +133,6 @@ diff --git a/src/session/model-resolver.ts b/src/session/model-resolver.ts
      } else if (name.includes(query)) {
        score = 40 + (query.length / name.length) * 20;
      } else if (query.split(/[\s\-/]+/).every(part => id.includes(part) || name.includes(part) || m.provider.toLowerCase().includes(part))) {
-@@ -116,11 +117,45 @@
        score = 20; // all parts present somewhere
      }
  
@@ -39,7 +141,7 @@ diff --git a/src/session/model-resolver.ts b/src/session/model-resolver.ts
        bestScore = score;
        bestMatch = m;
      }
-   }
+@@ -124,3 +125,37 @@ function findBestFuzzyMatch(all: Model<any>[], query: string): Model<any> | unde
  
    return bestScore >= 20 ? bestMatch : undefined;
  }
@@ -77,24 +179,3 @@ diff --git a/src/session/model-resolver.ts b/src/session/model-resolver.ts
 +
 +  return a.length < b.length;
 +}
-diff --git a/src/service/service-adapter.ts b/src/service/service-adapter.ts
---- a/src/service/service-adapter.ts
-+++ b/src/service/service-adapter.ts
-@@ -84,3 +84,17 @@
-+  // A completion notification would start an extra turn.
-+  async claimResult(id: string): Promise<SubagentRecord> {
-+    const record = this.manager.getRecord(id);
-+    if (!record) throw new Error(`Unknown subagent: ${id}`);
-+    record.claim();
-+    await record.promise;
-+    return toSubagentRecord(record);
-+  }
-+
-+  // A resumed run has its own consumption state.
-+  consumeResult(id: string): void {
-+    this.manager.getRecord(id)?.markConsumed();
-+  }
-+
-   getRecord(id: string): SubagentRecord | undefined {
-     const record = this.manager.getRecord(id);
-     return record ? toSubagentRecord(record) : undefined;

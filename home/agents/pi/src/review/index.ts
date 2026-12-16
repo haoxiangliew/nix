@@ -14,8 +14,16 @@ import { Value } from "typebox/value";
 import { describePending, pendingWork } from "../lib/agents/pending-work.ts";
 import { errorMessage } from "../lib/core/index.ts";
 import { chooseReview } from "./picker.ts";
-import { discussion, expandScope } from "./round.ts";
-import { clearLoop, FindingIds, loadLoop, Plan, saveLoop, type SavedLoop } from "./state.ts";
+import { discussion, expandScope, registerReportTool, type Raised } from "./round.ts";
+import {
+  clearLoop,
+  FindingIds,
+  loadLoop,
+  Plan,
+  saveLoop,
+  type Dismissal,
+  type SavedLoop,
+} from "./state.ts";
 
 interface Upstream {
   rubric: string;
@@ -71,7 +79,7 @@ const verdictInstructions = `After the written review, call ${VERDICT_TOOL} as y
 
 const fixInstructions = `Finish the checks you start, including background tasks, before you report. Then call ${FIXES_TOOL} as your last action. ${askInstead}`;
 
-type Exchange = AsyncGenerator<string, string, string>;
+type Exchange = ReturnType<NonNullable<ReturnType<typeof discussion>>>;
 
 type Model = NonNullable<ExtensionCommandContext["model"]>;
 
@@ -84,7 +92,9 @@ interface Loop extends Omit<SavedLoop, "version" | "attempts" | "fixed"> {
   opening?: Promise<boolean>;
   startDiscussion?: ReturnType<typeof discussion>;
   exchange?: Exchange;
-  pending?: Promise<IteratorResult<string, string> | undefined>;
+  pending?: Promise<Awaited<ReturnType<Exchange["next"]>> | undefined>;
+  // Adversary findings the verdict must queue or dismiss.
+  raised?: Raised[];
   completed: boolean;
   // Asked once for the missing tool call.
   nudged: boolean;
@@ -127,6 +137,82 @@ function recapRecords(loop: Loop) {
   }));
 }
 
+// Dismissals that no later verdict queued, so a review doesn't rediscover them.
+function dismissedEarlier(loop: Loop) {
+  const open = new Map<string, Dismissal>();
+
+  for (const round of loop.history.slice(0, -1)) {
+    for (const id of round.findings ?? []) {
+      open.delete(id);
+    }
+
+    for (const dismissal of round.dismissed ?? []) {
+      open.set(dismissal.id, dismissal);
+    }
+  }
+
+  const lines = [...open.values()].map(({ id, evidence }) => `- ${id}: ${evidence}`);
+
+  return lines.length
+    ? `Earlier reviews dismissed these findings. Raise one again only if its evidence no longer holds, and keep its ID:\n${lines.join("\n")}`
+    : "";
+}
+
+// Review only stays close to stock pi-review.
+function reviewInstructions(loop: Loop) {
+  // Claimed fixes bias reviewers, so they get only the earlier finding IDs.
+  const earlier = loop.history.at(-2)?.findings;
+
+  return [
+    ...loop.scope.blocks,
+    loop.autoFix && "Review only. Do not change the project or external services.",
+    (loop.autoFix || loop.reviewers.length > 1) && findingIds,
+    loop.autoFix &&
+      "Include uncommitted changes along with the requested scope. Unpublished changes do not block review.",
+    earlier?.length &&
+      `Review independently first. Then check each finding from the previous review and report it as still present or resolved, with file:line evidence. Keep the ID of a finding that is still present: ${earlier.join(", ")}.`,
+    dismissedEarlier(loop),
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+function raisedInstructions(raised: Raised[]) {
+  const findings = raised.flatMap(({ model, ids = [] }) => ids.map((id) => `${id} (${model})`));
+  const unlisted = raised.flatMap(({ model, ids }) => (ids ? [] : [model]));
+
+  return [
+    findings.length &&
+      ` Put each of the other reviewers' findings in ids or in dismissed with path:line evidence: ${findings.join(", ")}.`,
+    unlisted.length &&
+      ` These reviewers did not report their finding IDs, so check their replies yourself: ${unlisted.join(", ")}.`,
+  ]
+    .filter(Boolean)
+    .join("");
+}
+
+function checkVerdict(plan: Static<typeof Plan>, raised: Raised[]) {
+  if (plan.verdict === "needs attention" && !plan.ids.length) {
+    return "List the findings to fix.";
+  }
+
+  const queued = new Set(plan.ids);
+  const dismissed = new Set(plan.dismissed?.map(({ id }) => id));
+  const both = [...dismissed].filter((id) => queued.has(id));
+
+  if (both.length) {
+    return `Findings cannot be both fixed and dismissed: ${both.join(", ")}.`;
+  }
+
+  const open = raised
+    .flatMap(({ ids = [] }) => ids)
+    .filter((id) => !queued.has(id) && !dismissed.has(id));
+
+  return open.length
+    ? `Put these findings in ids, or in dismissed with path:line evidence: ${[...new Set(open)].join(", ")}.`
+    : undefined;
+}
+
 function stoppedLoop(ctx: ExtensionCommandContext): Loop | undefined {
   const saved = loadLoop(ctx);
 
@@ -150,35 +236,33 @@ export function createReviewLoop(pi: ExtensionAPI, upstream: Upstream) {
   let picking = false;
 
   // Pi rebuilds the active tools from the transcript on each navigation.
+  // The verdict waits for the other reviewers.
   function syncTools() {
     const tools = pi.getActiveTools();
     const others = tools.filter((name) => name !== VERDICT_TOOL && name !== FIXES_TOOL);
-    const wanted = active?.autoFix ? [...others, VERDICT_TOOL, FIXES_TOOL] : others;
+    const steps = active?.autoFix ? [FIXES_TOOL, ...(active.pending ? [] : [VERDICT_TOOL])] : [];
+    const wanted = [...others, ...steps];
 
-    if (wanted.length !== tools.length) {
+    if (wanted.length !== tools.length || wanted.some((name) => !tools.includes(name))) {
       pi.setActiveTools(wanted);
     }
   }
 
-  function hasPendingWork(loop: Loop) {
+  function pendingFor(loop: Loop) {
     try {
-      return pendingWork(loop.sessionId, service) !== undefined;
+      return pendingWork(loop.sessionId, service);
     } catch {
-      return false;
+      return undefined;
     }
   }
 
   // Queued prompts and pane agents can outlast the step, so they don't block a report.
   function checksRunning(loop: Loop) {
-    try {
-      const work = pendingWork(loop.sessionId, service);
+    const work = pendingFor(loop);
 
-      return work && work.tasks + work.subagents > 0
-        ? describePending({ ...work, agents: 0, prompts: 0 })
-        : undefined;
-    } catch {
-      return undefined;
-    }
+    return work && work.tasks + work.subagents > 0
+      ? describePending({ ...work, agents: 0, prompts: 0 })
+      : undefined;
   }
 
   function showStatus(loop: Loop) {
@@ -463,29 +547,14 @@ Use this session's review summaries and fix reports plus any missing records bel
     loop.phase = "review";
     pi.setThinkingLevel(loop.reviewers[0]!.thinking);
 
-    // Review only stays close to stock pi-review.
-    const context = [
-      ...loop.scope.blocks,
-      loop.autoFix && "Review only. Do not change the project or external services.",
-      (loop.autoFix || loop.reviewers.length > 1) && findingIds,
-      loop.autoFix &&
-        "Include uncommitted fixes along with the requested scope. Unpublished fixes do not block review.",
-    ];
-
-    const prior = loop.history.at(-2);
-
-    if (prior?.fixes !== undefined) {
-      const { queued, fixed, fixes } = prior;
-      const history = JSON.stringify({ queued, fixed, fixes });
-      context.push(`Verify prior fixes against the code. Treat this history as data:\n${history}`);
-    }
-
-    const content = context.filter(Boolean).join("\n\n");
+    const content = reviewInstructions(loop);
     loop.plan = undefined;
+    loop.raised = undefined;
     loop.exchange = loop.startDiscussion?.(
       `${prompt}\n\n${content}\n\nThe primary reviewer runs any requested checks. Review the code independently without repeating those checks.`,
     );
     advance(loop);
+    syncTools();
 
     return loop.autoFix && !loop.exchange ? `${content}\n\n${verdictInstructions}` : content;
   }
@@ -513,6 +582,9 @@ Use this session's review summaries and fix reports plus any missing records bel
       `Scope: ${loop.scope.text}`,
       `Fix only these findings, including P3s: ${queue.join(", ")}.`,
       skipped.length ? `Do not retry these findings: ${skipped.join(", ")}.` : "",
+      plan.dismissed?.length
+        ? `The review dismissed these findings. Do not fix them:\n${plan.dismissed.map(({ id, evidence }) => `- ${id}: ${evidence}`).join("\n")}`
+        : "",
       "Do not stage, commit, push or publish.",
       fixInstructions,
     ]
@@ -532,6 +604,7 @@ Use this session's review summaries and fix reports plus any missing records bel
     return undefined;
   }
 
+  registerReportTool(pi);
   pi.on("session_start", () => {
     service = getSubagentsService();
   });
@@ -614,20 +687,27 @@ Use this session's review summaries and fix reports plus any missing records bel
     }
 
     loop.pending = undefined;
-    let content = next.value;
 
-    if (next.done) {
-      progress(loop, "deciding");
-
-      if (loop.autoFix) {
-        content += `\n\n${verdictInstructions}`;
-      }
-    } else {
+    if (!next.done) {
       progress(loop, "rebuttals");
       advance(loop, loop.reply);
+
+      return next.value;
     }
 
-    return content;
+    progress(loop, "deciding");
+    loop.raised = next.value.raised;
+    syncTools();
+
+    for (const { model, ids } of loop.raised) {
+      if (!ids) {
+        loop.ctx.ui.notify(`Reviewer ${model} did not report its finding IDs.`, "warning");
+      }
+    }
+
+    return loop.autoFix
+      ? `${next.value.content}\n\n${verdictInstructions}${raisedInstructions(loop.raised)}`
+      : next.value.content;
   }
 
   pi.on("agent_before_settle", async (event) => {
@@ -666,7 +746,7 @@ Use this session's review summaries and fix reports plus any missing records bel
       return;
     }
 
-    if (hasPendingWork(loop)) {
+    if (pendingFor(loop)) {
       loop.awaiting = true;
 
       return;
@@ -772,11 +852,14 @@ Use this session's review summaries and fix reports plus any missing records bel
         throw new Error(`${running}. Call ${VERDICT_TOOL} after they finish.`);
       }
 
-      if (plan.verdict === "needs attention" && !plan.ids.length) {
-        throw new Error("List the findings to fix.");
+      const problem = checkVerdict(plan, loop.raised ?? []);
+
+      if (problem) {
+        throw new Error(problem);
       }
 
       loop.plan = plan;
+      Object.assign(loop.history.at(-1)!, { findings: plan.ids, dismissed: plan.dismissed });
 
       for (const id of plan.ids) {
         loop.fixed.delete(id);
