@@ -10,7 +10,7 @@
     "taze": "taze"
   },
   "dependencies": {
-    "@gotgenes/pi-permission-system": "52.1.0",
+    "@gotgenes/pi-permission-system": "53.0.0",
     "@gotgenes/pi-subagents": "27.0.0",
     "acorn": "8.19.2",
     "iced-x86": "1.22.0"
@@ -23,7 +23,7 @@
     "oxfmt": "0.83.0",
     "oxlint": "1.98.0",
     "oxlint-tsgolint": "7.0.2009",
-    "pi-better-background-tasks": "0.24.10",
+    "pi-better-background-tasks": "0.25.0",
     "taze": "21.3.0",
     "typebox": "1.4.9"
   }
