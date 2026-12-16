@@ -191,7 +191,7 @@ The first footer line shows the selected segments. The second shows other extens
 `/review [prompt]` opens the editor if you omit the prompt. Use `$name` to load a skill.
 
 - **Review only** reports findings without edits.
-- **Review & fix** lets the original session fix only blockers. Fresh reviewers verify each pass. The session model decides the verdict.
+- **Review & fix** applies fixes in the original session, including P3s and other in-scope follow-ups. Fresh reviewers check the working tree after each pass. The session model decides the verdict.
 
 `/end-review`, new input, model changes and branch changes stop the review without reverting edits. Questions stop the loop and stay open for an answer.
 

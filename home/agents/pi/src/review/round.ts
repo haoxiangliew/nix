@@ -95,13 +95,17 @@ export function expandScope(pi: ExtensionAPI, focus: string): ReviewScope {
   return expanded ?? { text: focus, blocks: [], checks: [] };
 }
 
-export function reviewPrompt(cwd: string, scope: ReviewScope): string {
+const localReview =
+  "Check staged, unstaged and untracked changes in scope, even for a PR or stack. The fixer handles blockers and in-scope follow-ups, including P3s. Keep publication reminders and out-of-scope suggestions in callouts only. Unpublished fixes do not block review.";
+
+export function reviewPrompt(cwd: string, scope: ReviewScope, autoFix: boolean): string {
   const project = guidelines(cwd);
 
   return [
     ...scope.blocks,
     REVIEW_RUBRIC,
     `Review scope:\n\n${scope.text}`,
+    autoFix && localReview,
     project && `Project review guidelines:\n\n${project}`,
     "Review the full change. Do not edit files or run commands that change state. Explain each blocker's impact. List follow-ups separately. Flag missing access or required user decisions.",
   ]
@@ -140,7 +144,7 @@ Each finding must have exactly these string fields:
 
 Keep every prior finding. Verify fixes against the code. Reopen dismissed findings only with new evidence. Put human reviewer notes in callouts as strings, never in the fix queue.
 
-Use "blocked" if you cannot finish or need a user decision. Otherwise use "needs attention" for remaining fix items or "correct" for an empty fix queue. If another round is necessary, explain why in the summary.`;
+Use "blocked" if you cannot finish or need a user decision. Otherwise use "needs attention" if blockers remain and "correct" if none remain. Follow-ups do not affect the verdict. If another round is necessary, explain why in the summary.`;
 
 export function parseDecision(raw: string, previous: Finding[]): Decision {
   const decision: unknown = JSON.parse(raw);
@@ -154,16 +158,17 @@ export function parseDecision(raw: string, previous: Finding[]): Decision {
     throw new Error("The review duplicated, dropped or reclassified a finding ID.");
   }
 
-  const fixes = decision.findings.some((f) => f.status === "fix");
+  const hasBlockers = decision.findings.some((f) => f.status === "fix");
 
-  if (decision.verdict !== "blocked" && fixes !== (decision.verdict === "needs attention")) {
-    throw new Error("The review verdict contradicts the fix queue.");
+  if (decision.verdict !== "blocked" && hasBlockers !== (decision.verdict === "needs attention")) {
+    throw new Error("The review verdict contradicts the blocker list.");
   }
 
   return decision;
 }
 
 export interface Round {
+  autoFix: boolean;
   service: ReviewService;
   reviewers: Adversary[];
   prompt: string;
@@ -261,7 +266,7 @@ Use "blocked" if setup fails or a check cannot run. Report lint findings as resu
 
     const decision = await service.resume(
       reports[0]!.id,
-      `${adjudication}\n\nIndependent reports:\n${JSON.stringify(reports.slice(1))}`,
+      `${adjudication}\n\n${round.autoFix ? localReview : ""}\n\nIndependent reports:\n${JSON.stringify(reports.slice(1))}`,
       { claimOutcome: true, signal },
     );
 
@@ -276,7 +281,7 @@ Use "blocked" if setup fails or a check cannot run. Report lint findings as resu
     signal.removeEventListener("abort", cancel);
     cancel();
 
-    // Defer consumption so the primary session stays available for the verdict.
+    // Consuming the primary result prevents resume.
     for (const id of pending) {
       service.consumeResult(id);
     }
