@@ -25,8 +25,7 @@ const stringHeadersSection = 17;
 const recordLengthBits = 8;
 const sixteenBitFlag = 1 << 24;
 
-// The image contains the salt but not the sampling rules. The first probe needs no padding.
-// The profile check uses a different prompt to verify the result.
+// The first probe must cover every candidate index without padding.
 const fingerprintProbes = [
   "abcdefghijklmnopqrstuvwxyz0123456789",
   "Answer with the word OK only.",
@@ -36,7 +35,7 @@ const fingerprintProbes = [
 const indexLimit = 32;
 const paddings = ["0", " "];
 
-// Each candidate costs about 30,000 hashes.
+// Each salt costs about 30,000 hashes.
 const saltBudget = 128;
 
 const piPrompt = "You are Claude Code, Anthropic's official CLI for Claude.";
@@ -194,14 +193,17 @@ function prefixFromAttribution(attribution: string): string {
   return attribution.slice(0, fields);
 }
 
-function profilePath(image: Buffer): string {
+// Bun can omit the salt from the recorded strings.
+function placedConstants(image: Buffer) {
   const text = sectionRange(image, textSection);
   const words = sectionRange(image, stringConstantsSection);
   const count = image.readUInt32LE(placedConstantsOffset);
   const endpoint = "/api/oauth/profile";
+  const lengths = new Set([endpoint.length, 12]);
+  const salts = new Set<string>();
   let occurrences = 0;
 
-  // Each constant uses seven bits for the length and a separate word for the hash.
+  // Each constant also has a separate hash word.
   if (words.length % 4 !== 0 || count > words.length / 8) {
     blocked("string constants changed");
   }
@@ -215,7 +217,17 @@ function profilePath(image: Buffer): string {
       blocked("placed string changed");
     }
 
-    if (length === endpoint.length && text.toString("latin1", start, start + length) === endpoint) {
+    if (!lengths.has(length)) {
+      continue;
+    }
+
+    const value = text.toString("latin1", start, start + length);
+
+    if (/^[0-9a-f]{12}$/.test(value)) {
+      salts.add(value);
+    }
+
+    if (value === endpoint) {
       occurrences += 1;
     }
   }
@@ -224,7 +236,7 @@ function profilePath(image: Buffer): string {
     blocked("OAuth profile path changed or is ambiguous");
   }
 
-  return endpoint;
+  return { profilePath: endpoint, salts: [...salts] };
 }
 
 function exactly(values: readonly string[], value: string, description: string): string {
@@ -260,6 +272,7 @@ function matches(observation: Observation, candidate: Fingerprint, version: stri
 
 function fingerprint(
   strings: readonly string[],
+  salts: readonly string[],
   version: string,
   observations: readonly Observation[],
 ): Fingerprint {
@@ -270,7 +283,6 @@ function fingerprint(
     "compiled fingerprint length",
   );
 
-  const salts = [...new Set(strings.filter((value) => /^[0-9a-f]{12}$/.test(value)))];
   const [first, ...rest] = observations;
 
   if (first === undefined || salts.length > saltBudget) {
@@ -325,7 +337,7 @@ async function observe(launcher: string, model: string, text: string): Promise<s
     timeoutMessage: "Claude CLI compiled identity probe timed out. Request blocked.",
     failureMessage: "Claude CLI compiled identity probe failed. Request blocked.",
     async handle(request) {
-      // Reserve the first request before awaiting its body. Title and quota requests can race it.
+      // Title and quota requests can arrive while we read the first body.
       if (first === undefined) {
         first = request.text();
         await first;
@@ -355,7 +367,7 @@ export async function readCompiledIdentity(
 ): Promise<ScannedIdentity> {
   const image = compiledImage(program);
   const strings = imageStrings(image);
-  const path = profilePath(image);
+  const { profilePath, salts } = placedConstants(image);
   const observations: Observation[] = [];
   let prefix: string | undefined;
 
@@ -370,13 +382,13 @@ export async function readCompiledIdentity(
     blocked("attribution prefix changed");
   }
 
-  const hash = fingerprint(strings, version, observations);
+  const hash = fingerprint(strings, salts, version, observations);
   exactly(strings, sentPrompt, "compiled sent identity prompt");
 
   return {
     prefix,
     ...hash,
-    profilePath: path,
+    profilePath,
     origin: exactly(strings, "https://api.anthropic.com", "compiled first-party origin"),
     piPrompt: exactly(strings, piPrompt, "compiled identity prompt"),
   };
