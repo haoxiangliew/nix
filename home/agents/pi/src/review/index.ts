@@ -34,6 +34,7 @@ interface Loop extends Round, FixLimits {
   autoFix: boolean;
   attempts: Map<string, number>;
   phase: "review" | "judge" | "starting" | "fix";
+  callback?: { decision?: Decision; blocked?: boolean };
   fixMessage?: string;
   completed: boolean;
   unlisten: () => void;
@@ -108,20 +109,15 @@ export default function review(pi: ExtensionAPI) {
   }
 
   function finishRound(loop: Loop, decision: Decision) {
-    const { ctx } = loop;
-
-    if (!ctx.isIdle() || ctx.hasPendingMessages()) {
-      stop(loop, "The session is busy. No fixes started.");
-
-      return;
-    }
-
-    pi.sendMessage({
-      customType: REPORT,
-      content: report(loop.number, decision),
-      display: true,
-      details: { round: loop.number, decision },
-    });
+    pi.sendMessage(
+      {
+        customType: REPORT,
+        content: report(loop.number, decision),
+        display: true,
+        details: { round: loop.number, decision },
+      },
+      { triggerTurn: false },
+    );
 
     if (!loop.autoFix || decision.verdict !== "needs attention") {
       stop(loop, decision.verdict === "blocked" ? decision.summary : undefined);
@@ -129,11 +125,31 @@ export default function review(pi: ExtensionAPI) {
       return;
     }
 
-    startFix(loop, decision);
+    if (loop.callback) {
+      loop.callback.decision = decision;
+    } else {
+      startFix(loop, decision);
+    }
+  }
+
+  function finishCallback(loop: Loop, aborted: boolean) {
+    const callback = loop.callback;
+    loop.callback = undefined;
+
+    if (aborted || !loop.completed || callback?.blocked) {
+      stop(loop, "Check the background completion response.", "detached");
+    } else if (callback?.decision) {
+      startFix(loop, callback.decision);
+    }
   }
 
   function startFix(loop: Loop, decision: Decision) {
-    // The first review does not count against the fix limit.
+    if (!loop.ctx.isIdle() || loop.ctx.hasPendingMessages()) {
+      stop(loop, "The session is busy. No fixes started.");
+
+      return;
+    }
+
     if (loop.maxFixPasses > 0 && loop.number > loop.maxFixPasses) {
       stop(loop, `Fix pass limit reached. See review ${loop.number} for blockers.`);
 
@@ -316,6 +332,13 @@ export default function review(pi: ExtensionAPI) {
       event.message.content === loop.fixMessage
     ) {
       loop.phase = "fix";
+    } else if (
+      (loop.phase === "review" || loop.phase === "judge") &&
+      event.messageType === "custom" &&
+      event.message.customType === "background-completion-batch"
+    ) {
+      loop.callback = {};
+      loop.completed = false;
     } else {
       stop(loop, "A different turn started.", "detached");
     }
@@ -326,23 +349,34 @@ export default function review(pi: ExtensionAPI) {
     }
   });
   pi.on("tool_execution_start", ({ toolName }) => {
-    if (active?.phase === "fix" && toolName === "ask_user_question") {
-      // Aborting the turn would close the question.
+    if ((active?.phase === "fix" || active?.callback) && toolName === "ask_user_question") {
       stop(active, "The agent needs input. Existing edits remain.", "detached");
     }
   });
   pi.on("message_end", ({ message }) => {
-    if (active?.phase === "fix" && message.role === "assistant") {
+    if (!active || message.role !== "assistant") {
+      return;
+    }
+
+    if (active.phase === "fix") {
       active.fixes = contentText(message.content).trim();
+    } else if (active.callback) {
+      active.callback.blocked = /(?:^|\n)REVIEW_BLOCKED$/.test(contentText(message.content).trim());
     }
   });
   pi.on("agent_before_settle", (event) => {
-    if (active?.phase === "fix") {
+    if (active?.phase === "fix" || active?.callback) {
       active.completed = event.outcome === "completed";
     }
   });
   pi.on("agent_settled", (event) => {
     const loop = active;
+
+    if (loop?.callback) {
+      finishCallback(loop, event.aborted);
+
+      return;
+    }
 
     if (!loop || (loop.phase !== "fix" && loop.phase !== "starting")) {
       return;
