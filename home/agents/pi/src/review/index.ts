@@ -20,6 +20,7 @@ interface Upstream {
     action: "returnOnly" | "returnAndSummarize" | "returnAndFix",
     beforeFix: () => Promise<boolean>,
   ): Promise<"ok" | "cancelled" | "error">;
+  refresh(ctx: ExtensionCommandContext): void;
 }
 
 const Plan = Type.Object({
@@ -84,6 +85,9 @@ interface Loop extends Options {
   thinking: ReturnType<ExtensionAPI["getThinkingLevel"]>;
   controller: AbortController;
   attempts: Map<string, number>;
+  // IDs fixed and not reported again by a later review.
+  fixed: Set<string>;
+  step: string;
   number: number;
   phase: "waiting" | "opening" | "review" | "returning" | "fix" | "recapQueued" | "recap";
   opening?: Promise<boolean>;
@@ -128,6 +132,10 @@ function handoff(loop: Loop) {
 
   try {
     loop.plan = parsePlan(loop.reply);
+
+    for (const id of loop.plan.ids) {
+      loop.fixed.delete(id);
+    }
   } catch (error) {
     const retried = loop.repair !== undefined;
     loop.repair = errorMessage(error);
@@ -162,10 +170,38 @@ export function createReviewLoop(pi: ExtensionAPI, upstream: Upstream) {
   let active: Loop | undefined;
   let picking = false;
 
-  function progress(loop: Loop, phase: string) {
-    const message = `Review ${loop.number}: ${phase}`;
-    loop.ctx.ui.setStatus("review-loop", message);
-    pi.events.emit("review:status", { state: "working", message });
+  function showStatus(loop: Loop) {
+    const { theme } = loop.ctx.ui;
+    const details = [
+      String(loop.number),
+      loop.step,
+      loop.autoFix && `${loop.fixed.size} fixed`,
+    ].filter((detail) => typeof detail === "string");
+
+    loop.ctx.ui.setStatus(
+      "review-loop",
+      [theme.fg("warning", "review"), ...details.map((detail) => theme.fg("muted", detail))].join(
+        theme.fg("dim", " · "),
+      ),
+    );
+  }
+
+  // pi-review rewrites this widget on every navigation.
+  function showNotice(loop: Loop) {
+    if (active === loop) {
+      loop.ctx.ui.setWidget("review", [
+        loop.ctx.ui.theme.fg("warning", "Review loop active, stop with /end-review"),
+      ]);
+    }
+  }
+
+  function progress(loop: Loop, step: string) {
+    loop.step = step;
+    showStatus(loop);
+    pi.events.emit("review:status", {
+      state: "working",
+      message: `review ${loop.number}: ${step}`,
+    });
   }
 
   function stop(loop: Loop, state: "idle" | "blocked" | "error" | "done", reason?: string) {
@@ -175,13 +211,14 @@ export function createReviewLoop(pi: ExtensionAPI, upstream: Upstream) {
 
     active = undefined;
     loop.controller.abort();
+    upstream.refresh(loop.ctx);
 
     if (loop.phase === "review") {
       pi.setThinkingLevel(loop.thinking);
     }
 
     loop.ctx.ui.setStatus("review-loop", undefined);
-    pi.events.emit("review:status", { state, message: reason ?? `Review ${loop.number} complete` });
+    pi.events.emit("review:status", { state, message: reason ?? `review ${loop.number} complete` });
 
     if (reason) {
       loop.ctx.ui.notify(`Review stopped. ${reason}`, "warning");
@@ -215,6 +252,8 @@ export function createReviewLoop(pi: ExtensionAPI, upstream: Upstream) {
     if (!(await loop.opening)) {
       stop(loop, "idle");
     }
+
+    showNotice(loop);
   }
 
   async function start(args: string, ctx: ExtensionCommandContext) {
@@ -248,6 +287,8 @@ export function createReviewLoop(pi: ExtensionAPI, upstream: Upstream) {
         thinking: pi.getThinkingLevel(),
         controller: new AbortController(),
         attempts: new Map(),
+        fixed: new Set(),
+        step: "inspecting",
         history: [],
         number: 0,
         phase: "waiting",
@@ -255,6 +296,7 @@ export function createReviewLoop(pi: ExtensionAPI, upstream: Upstream) {
         completed: false,
       };
       const loop = active;
+      showNotice(loop);
       void inspect(loop).catch((error) => stop(loop, "error", errorMessage(error)));
     } finally {
       picking = false;
@@ -351,6 +393,8 @@ Use this session's review summaries and fix reports plus any missing records bel
     if (result !== "ok") {
       throw new Error("Could not return from review. Run /end-review to retry.");
     }
+
+    showNotice(loop);
 
     if (!loop.autoFix) {
       stop(loop, "done");
@@ -567,11 +611,22 @@ Use this session's review summaries and fix reports plus any missing records bel
   });
 
   function finishFix(loop: Loop) {
-    loop.history.at(-1)!.fixes = loop.reply;
+    const round = loop.history.at(-1)!;
+    round.fixes = loop.reply;
 
     if (!/(?:^|\n)REVIEW_FIXED$/.test(loop.reply)) {
       recap(loop, "The last fix pass did not finish.");
-    } else if (loop.plan?.verdict === "needs attention") {
+
+      return;
+    }
+
+    for (const id of round.queued ?? []) {
+      loop.fixed.add(id);
+    }
+
+    showStatus(loop);
+
+    if (loop.plan?.verdict === "needs attention") {
       void inspect(loop).catch((error) => stop(loop, "error", errorMessage(error)));
     } else {
       recap(loop, loop.history.at(-1)!.limitReason);
@@ -612,6 +667,10 @@ Use this session's review summaries and fix reports plus any missing records bel
       active.history.at(-1)!.review = summaryEntry.summary;
     } else if (active && active.phase !== "opening" && active.phase !== "returning") {
       stop(active, "idle", "Session branch changed.");
+    }
+
+    if (active) {
+      showNotice(active);
     }
   });
   pi.on("session_shutdown", () => {

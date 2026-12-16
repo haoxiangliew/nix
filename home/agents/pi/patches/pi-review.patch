@@ -163,12 +163,13 @@
 +			if (notifySuccess && !ctx.ui.getEditorText().trim()) {
 @@ -1580,0 +1504 @@
 +		if (options.beforeFix && !(await options.beforeFix())) return "cancelled";
-@@ -1628,0 +1553,23 @@
+@@ -1628,0 +1553,24 @@
 +	const loop = createReviewLoop(pi, {
 +		rubric: REVIEW_RUBRIC,
 +		fixPrompt: REVIEW_FIX_FINDINGS_PROMPT,
 +		start: (ctx, focus, signal) => executeReview(ctx, { type: "custom", focus }, true, { signal }),
 +		finish: (ctx, action, beforeFix) => executeEndReviewAction(ctx, action, { notifySuccess: false, beforeFix }),
++		refresh: applyReviewState,
 +	});
 +
 +	pi.registerCommand("review", {
@@ -187,5 +188,5 @@
 +		},
 +	});
 +
-@@ -1632,0 +1580 @@
+@@ -1632,0 +1581 @@
 +			if (await loop.cancel()) return;

@@ -203,6 +203,8 @@ Omit `prompt` to open the editor. Use `$name` to include a skill. Each round run
 | `correct`         | Fix remaining follow-ups and verify locally. Do not review again.  |
 | `blocked`         | Stop for input.                                                    |
 
+The status line shows `review · <round> · <step> · <n> fixed` while the loop runs.
+
 Messages and answers to the agent's questions steer the current step. A prompt sent between steps runs before the next step.
 
 These stop the loop and keep edits:
