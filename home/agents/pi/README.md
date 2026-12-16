@@ -190,6 +190,7 @@ The first footer line shows the selected segments. The second shows other extens
 ```text
 /review [prompt]
 /end-review
+/continue-review
 ```
 
 Omit `prompt` to open the editor. Use `$name` to include a skill. Each round runs on its own session branch. Use `/tree` to read past rounds.
@@ -201,17 +202,20 @@ Omit `prompt` to open the editor. Use `$name` to include a skill. Each round run
 | ----------------- | ------------------------------------------------------------------ |
 | `needs attention` | Fix blockers and in-scope follow-ups, including P3s. Review again. |
 | `correct`         | Fix remaining follow-ups and verify locally. Do not review again.  |
-| `blocked`         | Stop for input.                                                    |
+
+In **Review & fix**, the agent reports each step with `review_verdict` or `review_fixes`. A step waits for its background tasks and subagents.
 
 The status line shows `review · <round> · <step> · <n> fixed` while the loop runs.
 
-Messages and answers to the agent's questions steer the current step. A prompt sent between steps runs before the next step.
+The agent asks with `ask_user_question` instead of stopping. Messages and answers steer the current step. A prompt sent between steps runs before the next step.
 
 These stop the loop and keep edits:
 
 - `/end-review` or Esc, on the review branch or in the original session
-- A model change
 - A session branch change
+- A failed turn, or a review without a verdict
+
+`/continue-review` resumes a stopped loop from its unfinished step. The notice above the editor shows why it stopped.
 
 #### Settings
 
