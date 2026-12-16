@@ -22,6 +22,7 @@ The build fails if an update breaks a patch in `patches/`.
   - Explore defaults to the newest Haiku.
   - The review loop collects results without starting extra turns.
   - A fuzzy model name, such as `sonnet`, picks the newest match.
+- `pi-review.patch` runs [pi-review](https://github.com/earendil-works/pi-review)'s `/review` through `review/`.
 - `pi-permission-system.patch` lets `auto-mode.ts` allow requests outside the project.
 - `mcp-spill.js` saves oversized MCP replies to disk and reports the path in the error.
 
@@ -75,9 +76,7 @@ After a denial, the agent follows the safer alternative or asks you to approve o
 
 ### `compaction.ts`
 
-Pi compacts after a turn reaches `summaryFork.compactAt`. Compaction and `/tree` summaries use full tool results and cached context when available. Pi omits thinking blocks Anthropic would discard.
-
-If a summary fails, automatic compaction waits. Manual compaction and branch summaries can use pi's built-in summarizer.
+Pi compacts after a turn reaches `summaryFork.compactAt`. If a summary fails, automatic compaction waits. Manual compaction and branch summaries can use pi's built-in summarizer.
 
 Idle refresh and idle compaction require a known, finite, positive cache lifetime. For large sessions with a one-hour cache, pi refreshes the cache and compacts before expiry. After sleep or shutdown, pi checks expiry before the next prompt. The status line includes refresh costs.
 
@@ -193,10 +192,10 @@ The first footer line shows the selected segments. The second shows other extens
 /end-review
 ```
 
-Omit `prompt` to open the editor. Use `$name` to include a skill. Each round opens a [pi-review](https://github.com/earendil-works/pi-review) session branch. Use `/tree` to read past rounds.
+Omit `prompt` to open the editor. Use `$name` to include a skill. Each round runs on its own session branch. Use `/tree` to read past rounds.
 
 - **Review only** reports findings without edits.
-- **Review & fix** applies fixes in the original session. The final report lists fixes, verification results and outstanding work across all rounds.
+- **Review & fix** fixes findings in the original session. The final report lists fixes, checks and remaining work from all rounds.
 
 | Verdict           | Review & fix                                                       |
 | ----------------- | ------------------------------------------------------------------ |
@@ -204,14 +203,13 @@ Omit `prompt` to open the editor. Use `$name` to include a skill. Each round ope
 | `correct`         | Fix remaining follow-ups and verify locally. Do not review again.  |
 | `blocked`         | Stop for input.                                                    |
 
-Messages sent while the agent works steer the current step. These stop the loop and keep edits:
+Messages and answers to the agent's questions steer the current step. A prompt sent between steps runs before the next step.
 
-- `/end-review` or Esc
-- A new prompt between steps
-- A model or session branch change
-- A question from the agent
+These stop the loop and keep edits:
 
-Branch switches keep the current files, so pi-rewind-hook does not prompt.
+- `/end-review` or Esc, on the review branch or in the original session
+- A model change
+- A session branch change
 
 #### Settings
 

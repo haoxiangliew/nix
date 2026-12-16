@@ -18,7 +18,7 @@ interface Upstream {
   finish(
     ctx: ExtensionCommandContext,
     action: "returnOnly" | "returnAndSummarize" | "returnAndFix",
-    shouldFix: () => boolean,
+    beforeFix: () => Promise<boolean>,
   ): Promise<"ok" | "cancelled" | "error">;
 }
 
@@ -206,10 +206,6 @@ export function createReviewLoop(pi: ExtensionAPI, upstream: Upstream) {
     await loop.ctx.waitForIdle();
     loop.controller.signal.throwIfAborted();
 
-    if (loop.ctx.hasPendingMessages()) {
-      throw new Error("The session has pending messages.");
-    }
-
     loop.phase = "opening";
 
     loop.opening = keepFiles(() =>
@@ -344,11 +340,12 @@ Use this session's review summaries and fix reports plus any missing records bel
     progress(loop, "summarizing");
 
     const result = await keepFiles(() =>
-      upstream.finish(
-        loop.ctx,
-        fix ? "returnAndFix" : "returnAndSummarize",
-        () => active === loop && !loop.ctx.hasPendingMessages(),
-      ),
+      upstream.finish(loop.ctx, fix ? "returnAndFix" : "returnAndSummarize", async () => {
+        // Let prompts sent between steps finish before the fix prompt.
+        await loop.ctx.waitForIdle();
+
+        return active === loop;
+      }),
     );
 
     if (result !== "ok") {
@@ -387,7 +384,7 @@ Use this session's review summaries and fix reports plus any missing records bel
       ...loop.scope.blocks,
       "Review only. Do not change the project or external services.",
       loop.autoFix &&
-        "Review all in-scope working tree changes. Unpublished fixes do not block review.",
+        "Include uncommitted fixes along with the requested scope. Unpublished fixes do not block review.",
     ];
 
     if (loop.plan) {
@@ -434,8 +431,6 @@ Use this session's review summaries and fix reports plus any missing records bel
     if (type === "review-recap" && loop.phase === "recapQueued") {
       loop.phase = "recap";
       loop.completed = false;
-    } else if (type !== "background-completion-batch") {
-      stop(loop, "idle", "A different turn started.");
     }
   }
 
@@ -460,7 +455,6 @@ Use this session's review summaries and fix reports plus any missing records bel
       return customTurn(loop, event.message.customType);
     }
 
-    loop.completed = false;
     let content: string;
 
     if (loop.phase === "opening" && event.prompt.startsWith(upstream.rubric)) {
@@ -468,9 +462,11 @@ Use this session's review summaries and fix reports plus any missing records bel
     } else if (loop.phase === "returning" && event.prompt === upstream.fixPrompt && loop.plan) {
       content = fixContext(loop, loop.plan);
     } else {
-      return stop(loop, "idle", "A different turn started.");
+      // Prompts sent between steps run unchanged.
+      return;
     }
 
+    loop.completed = false;
     loop.reply = "";
     loop.repair = undefined;
 
@@ -601,21 +597,9 @@ Use this session's review summaries and fix reports plus any missing records bel
       stop(loop, loop.blockedReason ? "blocked" : "done", loop.blockedReason);
     }
   });
-  pi.on("tool_call", ({ toolName }) => {
+  pi.on("tool_call", () => {
     if (active?.phase === "recap" || executing(active)?.repair) {
       return { block: true, reason: "Report the previous result without using tools." };
-    }
-
-    if (active?.phase === "review" && !["read", "bash", "grep", "find", "ls"].includes(toolName)) {
-      return {
-        block: true,
-        reason: "Review without edits. Use read, grep, find, ls or read-only shell commands.",
-      };
-    }
-  });
-  pi.on("tool_execution_start", ({ toolName }) => {
-    if (active && toolName === "ask_user_question") {
-      stop(active, "blocked", "The agent needs input.");
     }
   });
   pi.on("model_select", () => {
@@ -653,7 +637,7 @@ Use this session's review summaries and fix reports plus any missing records bel
 
     if (reviewing || (opening && (await opening))) {
       await loop.ctx.waitForIdle();
-      await keepFiles(() => upstream.finish(loop.ctx, "returnOnly", () => false));
+      await keepFiles(() => upstream.finish(loop.ctx, "returnOnly", async () => false));
     }
 
     return true;

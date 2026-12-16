@@ -44,7 +44,7 @@
 @@ -1171 +1173,8 @@
 -		// Send as a user message that triggers a turn
 +		await ctx.waitForIdle();
-+		if (options?.signal?.aborted || ctx.hasPendingMessages()) {
++		if (options?.signal?.aborted) {
 +			if (useFreshSession && getReviewState(ctx)?.active) {
 +				const result = await executeEndReviewAction(ctx, "returnOnly", { notifySuccess: false });
 +				if (result !== "ok") throw new Error("Could not restore the original branch. Run /end-review to retry.");
@@ -143,28 +143,32 @@
 -	});
 -
 @@ -1457,0 +1377 @@
-+		shouldFix?: () => boolean;
++		beforeFix?: () => Promise<boolean>;
 @@ -1489,0 +1410 @@
 +		preserveIds: boolean,
-@@ -1511 +1432,3 @@
+@@ -1490,0 +1412,2 @@
++		const ids = preserveIds ? " Keep the primary reviewer's exact finding IDs in Findings and Fix Queue." : "";
++		const customInstructions = `${REVIEW_SUMMARY_PROMPT}\n\nUse the primary reviewer's final verdict, not preliminary or adversary reports.${ids}`;
+@@ -1498 +1421 @@
+-					customInstructions: REVIEW_SUMMARY_PROMPT,
++					customInstructions,
+@@ -1511 +1434 @@
 -				customInstructions: REVIEW_SUMMARY_PROMPT,
-+				customInstructions: preserveIds
-+					? `${REVIEW_SUMMARY_PROMPT}\n\nKeep the primary reviewer's exact finding IDs in Findings and Fix Queue. Use the final verdict, not preliminary reports.`
-+					: REVIEW_SUMMARY_PROMPT,
++				customInstructions,
 @@ -1553 +1476 @@
 -		const summaryResult = await navigateWithSummary(ctx, originId, options.showSummaryLoader ?? false);
-+		const summaryResult = await navigateWithSummary(ctx, originId, options.showSummaryLoader ?? false, action === "returnAndFix" && !!options.shouldFix);
++		const summaryResult = await navigateWithSummary(ctx, originId, options.showSummaryLoader ?? false, action === "returnAndFix" && !!options.beforeFix);
 @@ -1572 +1495 @@
 -			if (!ctx.ui.getEditorText().trim()) {
 +			if (notifySuccess && !ctx.ui.getEditorText().trim()) {
 @@ -1580,0 +1504 @@
-+		if (options.shouldFix && !options.shouldFix()) return "cancelled";
++		if (options.beforeFix && !(await options.beforeFix())) return "cancelled";
 @@ -1628,0 +1553,23 @@
 +	const loop = createReviewLoop(pi, {
 +		rubric: REVIEW_RUBRIC,
 +		fixPrompt: REVIEW_FIX_FINDINGS_PROMPT,
 +		start: (ctx, focus, signal) => executeReview(ctx, { type: "custom", focus }, true, { signal }),
-+		finish: (ctx, action, shouldFix) => executeEndReviewAction(ctx, action, { notifySuccess: false, shouldFix }),
++		finish: (ctx, action, beforeFix) => executeEndReviewAction(ctx, action, { notifySuccess: false, beforeFix }),
 +	});
 +
 +	pi.registerCommand("review", {
