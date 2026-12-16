@@ -116,6 +116,7 @@ export function discussion(
       signal.throwIfAborted();
 
       const sections = reports.map(({ model, report }) => tagged("report", model, report));
+
       const primaryReport: string =
         yield `${challenge} Do not decide the final verdict yet.\n\n${sections.join("\n\n")}`;
 

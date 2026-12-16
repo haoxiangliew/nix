@@ -153,6 +153,7 @@ let
       "loop.ts" = ./pi/src/review/index.ts;
       "picker.ts" = ./pi/src/review/picker.ts;
       "round.ts" = ./pi/src/review/round.ts;
+      "state.ts" = ./pi/src/review/state.ts;
     };
 
   subagents = pkgs.applyPatches {

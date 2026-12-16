@@ -190,7 +190,6 @@ The first footer line shows the selected segments. The second shows other extens
 ```text
 /review [prompt]
 /end-review
-/continue-review
 ```
 
 Omit `prompt` to open the editor. Use `$name` to include a skill. Each round runs on its own session branch. Use `/tree` to read past rounds.
@@ -215,7 +214,7 @@ These stop the loop and keep edits:
 - A session branch change
 - A failed turn, or a review without a verdict
 
-`/continue-review` resumes a stopped **Review & fix** loop from its unfinished step, until pi reloads. The notice above the editor shows why it stopped.
+After a **Review & fix** loop stops, `/review` offers to continue it from the unfinished step or start a new one. A session keeps one stopped loop, in `<session>.review-loop.json` beside the session file. Forks start without it.
 
 #### Settings
 

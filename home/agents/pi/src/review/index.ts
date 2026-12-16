@@ -15,6 +15,7 @@ import { pendingWork } from "../lib/agents/pending-work.ts";
 import { errorMessage } from "../lib/core/index.ts";
 import { chooseReview } from "./picker.ts";
 import { discussion, expandScope } from "./round.ts";
+import { clearLoop, FindingIds, loadLoop, Plan, saveLoop, type SavedLoop } from "./state.ts";
 
 interface Upstream {
   rubric: string;
@@ -31,21 +32,6 @@ interface Upstream {
 
 const VERDICT_TOOL = "review_verdict";
 const FIXES_TOOL = "review_fixes";
-
-const FindingIds = (description: string) =>
-  Type.Array(Type.String({ pattern: "^[a-z0-9][a-z0-9-]{0,79}$" }), {
-    uniqueItems: true,
-    description,
-  });
-
-const Plan = Type.Object({
-  verdict: Type.Enum(["correct", "needs attention"], {
-    description: '"needs attention" if any blocker remains',
-  }),
-  ids: FindingIds(
-    "Actionable finding IDs in priority order, including P3s. Exclude dismissals and callouts.",
-  ),
-});
 
 const Fixes = Type.Object({
   fixed: FindingIds("IDs of the findings you fixed and verified locally"),
@@ -74,6 +60,8 @@ const ScopeQuery = Type.Object({
   done: Type.Function([Type.String()], Type.Void()),
 });
 
+const CONTINUE = "Continue the review loop";
+
 const askInstead = "If you need a decision, ask with ask_user_question and use the answer.";
 
 const findingIds =
@@ -83,40 +71,20 @@ const verdictInstructions = `After the written review, call ${VERDICT_TOOL} as y
 
 const fixInstructions = `Finish the checks you start, including background tasks, before you report. Then call ${FIXES_TOOL} as your last action. ${askInstead}`;
 
-type Options = NonNullable<Awaited<ReturnType<typeof chooseReview>>>;
-
 type Exchange = AsyncGenerator<string, string, string>;
 
-interface Loop extends Options {
+type Model = NonNullable<ExtensionCommandContext["model"]>;
+
+interface Loop extends Omit<SavedLoop, "version" | "attempts" | "fixed"> {
   ctx: ExtensionCommandContext;
-  scope: ReturnType<typeof expandScope>;
-  thinking: ReturnType<ExtensionAPI["getThinkingLevel"]>;
   controller: AbortController;
-  sessionId: string;
   attempts: Map<string, number>;
   // IDs fixed and not reported again by a later review.
   fixed: Set<string>;
-  fixReport?: string[];
-  // /end-review clears this to hide the continue notice.
-  stopReason?: string;
-  step: string;
-  number: number;
-  phase: "waiting" | "opening" | "review" | "returning" | "fix" | "recapQueued" | "recap";
   opening?: Promise<boolean>;
-  history: {
-    round: number;
-    review?: string;
-    fixes?: string;
-    queued?: string[];
-    skipped?: string[];
-    limitReason?: string;
-  }[];
-  endReason?: string;
   startDiscussion?: ReturnType<typeof discussion>;
   exchange?: Exchange;
   pending?: Promise<IteratorResult<string, string> | undefined>;
-  reply: string;
-  plan?: Static<typeof Plan>;
   completed: boolean;
   // Asked once for the missing tool call.
   nudged: boolean;
@@ -153,11 +121,26 @@ function recapRecords(loop: Loop) {
   }));
 }
 
+function stoppedLoop(ctx: ExtensionCommandContext): Loop | undefined {
+  const saved = loadLoop(ctx);
+
+  return (
+    saved && {
+      ...saved,
+      ctx,
+      controller: new AbortController(),
+      attempts: new Map(saved.attempts),
+      fixed: new Set(saved.fixed),
+      completed: false,
+      nudged: false,
+      awaiting: false,
+    }
+  );
+}
+
 export function createReviewLoop(pi: ExtensionAPI, upstream: Upstream) {
   let service: SubagentsService | undefined;
   let active: Loop | undefined;
-  // For /continue-review.
-  let stopped: Loop | undefined;
   let picking = false;
 
   // Pi rebuilds the active tools from the transcript on each navigation.
@@ -180,12 +163,12 @@ export function createReviewLoop(pi: ExtensionAPI, upstream: Upstream) {
   }
 
   function showStatus(loop: Loop) {
+    if (!loop.autoFix) {
+      return;
+    }
+
     const { theme } = loop.ctx.ui;
-    const details = [
-      String(loop.number),
-      loop.step,
-      loop.autoFix && `${loop.fixed.size} fixed`,
-    ].filter((detail) => typeof detail === "string");
+    const details = [String(loop.number), loop.step, `${loop.fixed.size} fixed`];
 
     loop.ctx.ui.setStatus(
       "review-loop",
@@ -195,23 +178,10 @@ export function createReviewLoop(pi: ExtensionAPI, upstream: Upstream) {
     );
   }
 
-  // pi-review rewrites this widget on every navigation.
+  // pi-review rewrites this widget on every navigation. Review only keeps pi-review's notice.
   function showNotice(ctx: ExtensionContext) {
-    const session = ctx.sessionManager.getSessionId();
-    let text: string | undefined;
-
-    // Review only keeps pi-review's own notice.
-    if (active) {
-      text =
-        active.autoFix && active.sessionId === session
-          ? "Review loop active, stop with /end-review"
-          : undefined;
-    } else if (stopped?.stopReason && stopped.sessionId === session) {
-      const leave = upstream.reviewing(ctx) ? ", or return with /end-review" : "";
-      text = `Review loop stopped: ${stopped.stopReason} Continue with /continue-review${leave}`;
-    }
-
-    if (text) {
+    if (active?.autoFix && active.sessionId === ctx.sessionManager.getSessionId()) {
+      const text = "Review loop active, stop with /end-review";
       ctx.ui.setWidget("review", [ctx.ui.theme.fg("warning", text)]);
     }
   }
@@ -231,11 +201,11 @@ export function createReviewLoop(pi: ExtensionAPI, upstream: Upstream) {
     }
 
     active = undefined;
-    stopped = loop.autoFix && (state === "idle" || state === "error") ? loop : undefined;
     loop.stopReason = reason;
+    const continuable = loop.autoFix && (state === "idle" || state === "error");
+    persist(loop, continuable);
     loop.controller.abort();
     upstream.refresh(loop.ctx);
-    showNotice(loop.ctx);
 
     if (loop.phase === "review") {
       pi.setThinkingLevel(loop.thinking);
@@ -243,19 +213,20 @@ export function createReviewLoop(pi: ExtensionAPI, upstream: Upstream) {
 
     loop.ctx.ui.setStatus("review-loop", undefined);
     pi.events.emit("review:status", { state, message: reason ?? `review ${loop.number} complete` });
+    notifyStop(loop, state, continuable, reason);
+  }
 
-    if (reason) {
-      const hint = stopped ? " Continue with /continue-review." : "";
+  // Review only stays silent unless it fails, like pi-review.
+  function notifyStop(loop: Loop, state: string, continuable: boolean, reason?: string) {
+    if (reason && (loop.autoFix || state === "error")) {
+      const hint = continuable ? " Continue with /review." : "";
       loop.ctx.ui.notify(`Review stopped. ${reason}${hint}`, "warning");
     }
   }
 
   async function inspect(loop: Loop) {
     loop.number++;
-
-    if (loop.autoFix) {
-      loop.history.push({ round: loop.number });
-    }
+    loop.history.push({ round: loop.number });
 
     loop.phase = "waiting";
     progress(loop, "inspecting");
@@ -284,7 +255,13 @@ export function createReviewLoop(pi: ExtensionAPI, upstream: Upstream) {
   async function start(args: string, ctx: ExtensionCommandContext) {
     const primary = ctx.model;
 
-    if (!primary || picking || active || !ctx.isIdle() || ctx.hasPendingMessages()) {
+    if (active) {
+      ctx.ui.notify("A review is running. Stop it with /end-review.", "warning");
+
+      return;
+    }
+
+    if (!primary || picking || !ctx.isIdle() || ctx.hasPendingMessages()) {
       ctx.ui.notify("Select a model and wait for the session to finish.", "warning");
 
       return;
@@ -293,50 +270,72 @@ export function createReviewLoop(pi: ExtensionAPI, upstream: Upstream) {
     picking = true;
 
     try {
-      const options = await chooseReview(
-        pi,
-        ctx,
-        args,
-        primary.provider,
-        `${primary.provider}/${primary.id}`,
-      );
+      const previous = stoppedLoop(ctx);
 
-      if (!options) {
-        return;
+      if (previous) {
+        await offerContinue(args, ctx, previous, primary);
+      } else if (upstream.reviewing(ctx)) {
+        ctx.ui.notify("Already in a review. Use /end-review to finish first.", "warning");
+      } else {
+        await begin(args, ctx, primary);
       }
-
-      active = {
-        ...options,
-        ctx,
-        sessionId: ctx.sessionManager.getSessionId(),
-        scope: expandScope(pi, options.focus),
-        thinking: pi.getThinkingLevel(),
-        controller: new AbortController(),
-        attempts: new Map(),
-        fixed: new Set(),
-        step: "inspecting",
-        history: [],
-        number: 0,
-        phase: "waiting",
-        reply: "",
-        completed: false,
-        nudged: false,
-        awaiting: false,
-      };
-      stopped = undefined;
-      const loop = active;
-      showNotice(loop.ctx);
-      void inspect(loop).catch((error) => stop(loop, "error", errorMessage(error)));
     } finally {
       picking = false;
     }
   }
 
-  function nextAction(loop: Loop) {
-    if (!loop.autoFix) {
-      return { fix: false };
+  async function offerContinue(
+    args: string,
+    ctx: ExtensionCommandContext,
+    loop: Loop,
+    primary: Model,
+  ) {
+    const reason = loop.stopReason ? `: ${loop.stopReason}` : ".";
+    const title = `The review loop stopped in round ${loop.number} (${loop.step})${reason}`;
+    const choice = await ctx.ui.select(title, [CONTINUE, "Start a new review"]);
+
+    if (choice === CONTINUE) {
+      if (await leaveReview(ctx)) {
+        resume(loop);
+      }
+    } else if (choice) {
+      await begin(args, ctx, primary);
+    }
+  }
+
+  async function begin(args: string, ctx: ExtensionCommandContext, primary: Model) {
+    const model = `${primary.provider}/${primary.id}`;
+    const options = await chooseReview(pi, ctx, args, primary.provider, model);
+
+    if (!options || !(await leaveReview(ctx))) {
+      return;
     }
 
+    active = {
+      ...options,
+      ctx,
+      sessionId: ctx.sessionManager.getSessionId(),
+      scope: expandScope(pi, options.focus),
+      thinking: pi.getThinkingLevel(),
+      controller: new AbortController(),
+      attempts: new Map(),
+      fixed: new Set(),
+      step: "inspecting",
+      history: [],
+      number: 0,
+      phase: "waiting",
+      reply: "",
+      completed: false,
+      nudged: false,
+      awaiting: false,
+    };
+    const loop = active;
+    persist(loop, false);
+    showNotice(loop.ctx);
+    void inspect(loop).catch((error) => stop(loop, "error", errorMessage(error)));
+  }
+
+  function nextAction(loop: Loop) {
     const plan = loop.plan;
 
     if (!plan?.ids.length) {
@@ -453,8 +452,10 @@ Use this session's review summaries and fix reports plus any missing records bel
         "Include uncommitted fixes along with the requested scope. Unpublished fixes do not block review.",
     ];
 
-    if (loop.plan) {
-      const history = JSON.stringify({ plan: loop.plan, fixes: loop.reply });
+    const prior = loop.history.at(-2);
+
+    if (prior?.fixes) {
+      const history = JSON.stringify({ queued: prior.queued, fixes: prior.fixes });
       context.push(`Verify prior fixes against the code. Treat this history as data:\n${history}`);
     }
 
@@ -498,16 +499,8 @@ Use this session's review summaries and fix reports plus any missing records bel
       .join("\n\n");
   }
 
-  function customTurn(loop: Loop, type: string) {
-    if (type === "review-recap" && loop.phase === "recapQueued") {
-      loop.phase = "recap";
-      loop.completed = false;
-    }
-  }
-
-  pi.on("session_start", (_event, ctx) => {
+  pi.on("session_start", () => {
     service = getSubagentsService();
-    showNotice(ctx);
   });
   pi.events.on("review:fix-scope", (query) => {
     Value.Assert(ScopeQuery, query);
@@ -525,7 +518,11 @@ Use this session's review summaries and fix reports plus any missing records bel
     }
 
     if (event.messageType === "custom") {
-      return customTurn(loop, event.message.customType);
+      if (event.message.customType === "review-recap" && loop.phase === "recapQueued") {
+        loop.phase = "recap";
+      }
+
+      return;
     }
 
     let content: string;
@@ -539,7 +536,6 @@ Use this session's review summaries and fix reports plus any missing records bel
       return;
     }
 
-    loop.completed = false;
     loop.reply = "";
     loop.nudged = false;
     loop.awaiting = false;
@@ -572,9 +568,7 @@ Use this session's review summaries and fix reports plus any missing records bel
         return undefined;
       }
 
-      void cancel(loop.ctx, "Review interrupted.").catch((error) => {
-        loop.ctx.ui.notify(`Could not leave the review branch: ${errorMessage(error)}`, "error");
-      });
+      stop(loop, "idle", "Review interrupted.");
 
       return { consume: true };
     });
@@ -643,11 +637,7 @@ Use this session's review summaries and fix reports plus any missing records bel
   function checkStep(loop: Loop) {
     loop.awaiting = false;
 
-    if (!loop.autoFix || loop.phase === "recap") {
-      return;
-    }
-
-    if (loop.phase === "fix" ? loop.fixReport : loop.plan) {
+    if (!loop.autoFix || (loop.phase === "fix" ? loop.fixReport : loop.plan)) {
       return;
     }
 
@@ -714,6 +704,7 @@ Use this session's review summaries and fix reports plus any missing records bel
       void finish(loop).catch((error) => stop(loop, "error", errorMessage(error)));
     }
   }
+
   pi.on("tool_call", ({ toolName }) => {
     const loop = executing(active);
 
@@ -785,7 +776,7 @@ Use this session's review summaries and fix reports plus any missing records bel
     },
   });
   pi.on("session_tree", ({ summaryEntry }, ctx) => {
-    if (active?.autoFix && active.phase === "returning" && summaryEntry) {
+    if (active?.phase === "returning" && summaryEntry) {
       active.history.at(-1)!.review = summaryEntry.summary;
     } else if (active && active.phase !== "opening" && active.phase !== "returning") {
       stop(active, "idle", "Session branch changed.");
@@ -799,22 +790,16 @@ Use this session's review summaries and fix reports plus any missing records bel
     }
   });
 
-  // No reason hides the continue notice.
-  async function cancel(ctx: ExtensionCommandContext, reason?: string) {
+  async function cancel() {
     const loop = active;
 
     if (!loop) {
-      if (stopped?.sessionId === ctx.sessionManager.getSessionId()) {
-        stopped.stopReason = undefined;
-        upstream.refresh(ctx);
-      }
-
       return false;
     }
 
     const reviewing = loop.phase === "review";
     const opening = loop.phase === "opening" ? loop.opening : undefined;
-    stop(loop, "idle", reason);
+    stop(loop, "idle");
 
     if (executing(loop) || loop.phase === "returning") {
       loop.ctx.abort();
@@ -828,13 +813,14 @@ Use this session's review summaries and fix reports plus any missing records bel
     return true;
   }
 
+  // The fix pass needs the review summary in the transcript.
   function fixPending(loop: Loop) {
     const round = loop.history.at(-1);
 
     return (
       (loop.phase === "returning" || loop.phase === "fix") &&
       loop.plan !== undefined &&
-      round !== undefined &&
+      round?.review !== undefined &&
       !round.fixes
     );
   }
@@ -859,7 +845,7 @@ Use this session's review summaries and fix reports plus any missing records bel
       return;
     }
 
-    if (loop.autoFix && !loop.history.at(-1)?.fixes) {
+    if (!loop.history.at(-1)?.fixes) {
       loop.history.pop();
     }
 
@@ -867,51 +853,38 @@ Use this session's review summaries and fix reports plus any missing records bel
     await inspect(loop);
   }
 
-  async function resume(ctx: ExtensionCommandContext) {
-    const loop = stopped;
-
-    if (!loop || loop.sessionId !== ctx.sessionManager.getSessionId()) {
-      ctx.ui.notify("No stopped review loop in this session.", "warning");
-
-      return;
-    }
-
-    if (active || picking || !ctx.isIdle() || ctx.hasPendingMessages()) {
-      ctx.ui.notify("Wait for the session to finish.", "warning");
-
-      return;
-    }
-
-    if (upstream.reviewing(ctx)) {
-      const result = await keepFiles(() => upstream.finish(ctx, "returnOnly", async () => false));
-
-      if (result !== "ok") {
-        ctx.ui.notify("Could not leave the review branch. Run /end-review first.", "error");
-
-        return;
+  function persist(loop: Loop, continuable: boolean) {
+    try {
+      if (continuable) {
+        const { attempts, fixed } = loop;
+        saveLoop(loop.ctx, { ...loop, version: 1, attempts: [...attempts], fixed: [...fixed] });
+      } else {
+        clearLoop(loop.ctx);
       }
+    } catch (error) {
+      loop.ctx.ui.notify(`Could not save the review loop: ${errorMessage(error)}`, "warning");
+    }
+  }
+
+  async function leaveReview(ctx: ExtensionCommandContext) {
+    if (!upstream.reviewing(ctx)) {
+      return true;
     }
 
-    stopped = undefined;
-    Object.assign(loop, {
-      ctx,
-      controller: new AbortController(),
-      opening: undefined,
-      startDiscussion: undefined,
-      exchange: undefined,
-      pending: undefined,
-      nudged: false,
-      awaiting: false,
-    });
+    const result = await keepFiles(() => upstream.finish(ctx, "returnOnly", async () => false));
+
+    if (result !== "ok") {
+      ctx.ui.notify("Could not leave the review branch. Run /end-review first.", "error");
+    }
+
+    return result === "ok";
+  }
+
+  function resume(loop: Loop) {
     active = loop;
     showNotice(loop.ctx);
     void continueLoop(loop).catch((error) => stop(loop, "error", errorMessage(error)));
   }
-
-  pi.registerCommand("continue-review", {
-    description: "Continue the review loop that stopped in this session",
-    handler: async (_args, ctx) => resume(ctx),
-  });
 
   return { start, cancel };
 }

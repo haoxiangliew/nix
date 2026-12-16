@@ -1,5 +1,5 @@
 /**
- * attention.ts keeps a session marked as working if a callback, subagent, pane agent or
+ * attention.ts and the review loop check whether a callback, subagent, pane agent or
  * queued prompt will start another run.
  *
  * pi-better-background-tasks has no task API. Ignore unreadable files so a format change
@@ -9,7 +9,7 @@
 import type { SubagentsService } from "@gotgenes/pi-subagents";
 
 import { execFileSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Type, type Static, type TSchema } from "typebox";
@@ -21,10 +21,18 @@ const RESULT_GRACE_MS = 10_000;
 // How long a durable task gets to start its runner.
 const CLAIM_GRACE_MS = 60_000;
 
-const TASKS = join(tmpdir(), "pi-better-background-tasks");
-const LEGACY = join(TASKS, "tasks");
-const OBSERVED = join(TASKS, "supervisor", "observed");
-const DURABLE = join(TASKS, "supervisor", "tasks");
+// Tasks started outside pi's environment land in /tmp, not pi's tmpdir().
+function taskRoots(): string[] {
+  const roots = [tmpdir(), "/tmp"].flatMap((directory) => {
+    try {
+      return [realpathSync(join(directory, "pi-better-background-tasks"))];
+    } catch {
+      return [];
+    }
+  });
+
+  return [...new Set(roots)];
+}
 
 const Origin = Type.Object({ sessionId: Type.Optional(Type.String()) });
 
@@ -140,8 +148,8 @@ function justEnded(endedAt: number | undefined, now: number): boolean {
   return endedAt !== undefined && now - endedAt < RESULT_GRACE_MS;
 }
 
-function legacyPending(id: string, session: string, now: number): boolean {
-  const meta = readJson(join(LEGACY, id, "meta.json"), LegacyMeta);
+function legacyPending(root: string, id: string, session: string, now: number): boolean {
+  const meta = readJson(join(root, "tasks", id, "meta.json"), LegacyMeta);
 
   if (meta === undefined || meta.callback === false || meta.callbackOrigin?.sessionId !== session) {
     return false;
@@ -171,8 +179,8 @@ function durableRunning(directory: string, now: number): boolean {
   return launch !== undefined && now - launch.createdAt < CLAIM_GRACE_MS;
 }
 
-function durablePending(file: string, session: string, now: number): boolean {
-  const observed = readJson(join(OBSERVED, file), Observed);
+function durablePending(root: string, file: string, session: string, now: number): boolean {
+  const observed = readJson(join(root, "supervisor", "observed", file), Observed);
 
   if (
     observed === undefined ||
@@ -182,7 +190,7 @@ function durablePending(file: string, session: string, now: number): boolean {
     return false;
   }
 
-  const directory = join(DURABLE, file.replace(/\.json$/, ""));
+  const directory = join(root, "supervisor", "tasks", file.replace(/\.json$/, ""));
   const result = readJson(join(directory, "result.json"), Result);
 
   if (result === undefined) {
@@ -196,10 +204,17 @@ function durablePending(file: string, session: string, now: number): boolean {
 
 function pendingTasks(session: string): number {
   const now = Date.now();
-  const legacy = entries(LEGACY).filter((id) => legacyPending(id, session, now));
-  const durable = entries(OBSERVED).filter((file) => durablePending(file, session, now));
 
-  return legacy.length + durable.length;
+  let count = 0;
+
+  for (const root of taskRoots()) {
+    const legacy = entries(join(root, "tasks"));
+    const observed = entries(join(root, "supervisor", "observed"));
+    count += legacy.filter((id) => legacyPending(root, id, session, now)).length;
+    count += observed.filter((file) => durablePending(root, file, session, now)).length;
+  }
+
+  return count;
 }
 
 function pendingSubagents(subagents: SubagentsService | undefined): number {

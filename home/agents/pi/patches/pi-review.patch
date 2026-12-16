@@ -163,7 +163,7 @@
 +			if (notifySuccess && !ctx.ui.getEditorText().trim()) {
 @@ -1580,0 +1504 @@
 +		if (options.beforeFix && !(await options.beforeFix())) return "cancelled";
-@@ -1628,0 +1553,25 @@
+@@ -1628,0 +1553,20 @@
 +	const loop = createReviewLoop(pi, {
 +		rubric: REVIEW_RUBRIC,
 +		fixPrompt: REVIEW_FIX_FINDINGS_PROMPT,
@@ -180,14 +180,9 @@
 +				ctx.ui.notify("Review requires interactive mode", "error");
 +				return;
 +			}
-+
-+			if (getActiveReviewOrigin(ctx)) {
-+				ctx.ui.notify("Already in a review. Use /end-review to finish first.", "warning");
-+				return;
-+			}
 +			await loop.start(args, ctx);
 +		},
 +	});
 +
-@@ -1632,0 +1582 @@
-+			if (await loop.cancel(ctx)) return;
+@@ -1632,0 +1577 @@
++			if (await loop.cancel()) return;
