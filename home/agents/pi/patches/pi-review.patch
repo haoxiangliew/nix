@@ -1,7 +1,7 @@
 --- a/review.ts
 +++ b/review.ts
 @@ -42,0 +43 @@
-+import { createReviewLoop } from "./loop.ts";
++import { createReviewLoop, keepFiles } from "./loop.ts";
 @@ -132,0 +134 @@
 +	| { type: "custom"; focus: string }
 @@ -521,0 +524,2 @@
@@ -36,7 +36,7 @@
 +				const draft = ctx.ui.getEditorText();
 @@ -1123 +1126 @@
 -					const result = await ctx.navigateTree(firstUserMessage.id, { summarize: false, label: "code-review" });
-+					const result = await ctx.navigateTree(firstUserMessage.id, { summarize: false });
++					const result = await keepFiles(() => ctx.navigateTree(firstUserMessage.id, { summarize: false }));
 @@ -1135,2 +1138 @@
 -				// Clear the editor (navigating to user message fills it with the message text)
 -				ctx.ui.setEditorText("");
@@ -149,12 +149,27 @@
 @@ -1490,0 +1412,2 @@
 +		const ids = preserveIds ? " Keep the primary reviewer's exact finding IDs in Findings and Fix Queue." : "";
 +		const customInstructions = `${REVIEW_SUMMARY_PROMPT}\n\nUse the primary reviewer's final verdict, not preliminary or adversary reports.${ids}`;
+@@ -1496 +1419 @@
+-				ctx.navigateTree(originId, {
++				keepFiles(() => ctx.navigateTree(originId, {
 @@ -1498 +1421 @@
 -					customInstructions: REVIEW_SUMMARY_PROMPT,
 +					customInstructions,
+@@ -1500 +1423 @@
+-				})
++				}))
+@@ -1509 +1432 @@
+-			return await ctx.navigateTree(originId, {
++			return await keepFiles(() => ctx.navigateTree(originId, {
 @@ -1511 +1434 @@
 -				customInstructions: REVIEW_SUMMARY_PROMPT,
 +				customInstructions,
+@@ -1513 +1436 @@
+-			});
++			}));
+@@ -1536 +1459 @@
+-				const result = await ctx.navigateTree(originId, { summarize: false });
++				const result = await keepFiles(() => ctx.navigateTree(originId, { summarize: false }));
 @@ -1553 +1476 @@
 -		const summaryResult = await navigateWithSummary(ctx, originId, options.showSummaryLoader ?? false);
 +		const summaryResult = await navigateWithSummary(ctx, originId, options.showSummaryLoader ?? false, action === "returnAndFix" && !!options.beforeFix);

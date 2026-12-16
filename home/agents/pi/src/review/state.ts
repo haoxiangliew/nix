@@ -29,8 +29,10 @@ const Strings = Type.Array(Type.String());
 const Round = Type.Object({
   round: Type.Number(),
   review: Type.Optional(Type.String()),
+  // Set when the fix pass ends, even without prose.
   fixes: Type.Optional(Type.String()),
   queued: Type.Optional(Strings),
+  fixed: Type.Optional(Strings),
   skipped: Type.Optional(Strings),
   limitReason: Type.Optional(Type.String()),
 });
@@ -69,9 +71,13 @@ function savedPath(ctx: ExtensionContext) {
 export function saveLoop(ctx: ExtensionContext, loop: SavedLoop) {
   const path = savedPath(ctx);
 
-  if (path) {
-    writePrivateFile(path, JSON.stringify(Value.Clean(Saved, loop)));
+  if (!path) {
+    return false;
   }
+
+  writePrivateFile(path, JSON.stringify(Value.Clean(Saved, loop)));
+
+  return true;
 }
 
 export function loadLoop(ctx: ExtensionContext): SavedLoop | undefined {

@@ -192,9 +192,9 @@ The first footer line shows the selected segments. The second shows other extens
 /end-review
 ```
 
-Omit `prompt` to open the editor. Use `$name` to include a skill. Each round runs on its own session branch. Use `/tree` to read past rounds.
+Omit `prompt` to open the editor. Use `$name` to include a skill. Each review runs on its own session branch. Use `/tree` to read past rounds. Review navigation always keeps the current files.
 
-- **Review only** reports findings without edits.
+- **Review only** works like pi-review: the review stays on its branch, and `/end-review` asks how to return.
 - **Review & fix** fixes findings in the original session. The final report lists fixes, checks and remaining work from all rounds.
 
 | Verdict           | Review & fix                                                       |
@@ -202,7 +202,7 @@ Omit `prompt` to open the editor. Use `$name` to include a skill. Each round run
 | `needs attention` | Fix blockers and in-scope follow-ups, including P3s. Review again. |
 | `correct`         | Fix remaining follow-ups and verify locally. Do not review again.  |
 
-In **Review & fix**, the agent reports each step with `review_verdict` or `review_fixes`. A step waits for its background tasks and subagents.
+In **Review & fix**, the agent reports each step with `review_verdict` or `review_fixes`. A step waits for its background tasks and subagents, and accepts no report until they finish.
 
 The status line shows `review · <round> · <step> · <n> fixed` while the loop runs.
 
