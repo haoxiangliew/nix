@@ -2,6 +2,7 @@ import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-c
 import type { SubagentsService } from "@gotgenes/pi-subagents";
 
 import { contentText } from "@earendil-works/pi-ai";
+import { matchesKey } from "@earendil-works/pi-tui";
 import { getSubagentsService } from "@gotgenes/pi-subagents";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
@@ -26,6 +27,24 @@ const Plan = Type.Object({
   ids: Type.Array(Type.String({ pattern: "^[a-z0-9][a-z0-9-]{0,79}$" }), { uniqueItems: true }),
 });
 
+/* oxlint-disable no-underscore-dangle -- pi-rewind-hook owns this name. */
+declare global {
+  // While true, pi-rewind-hook keeps the current files without prompting.
+  var __boomerangCollapseInProgress: boolean | undefined;
+}
+
+async function keepFiles<T>(navigate: () => Promise<T>): Promise<T> {
+  const previous = globalThis.__boomerangCollapseInProgress;
+  globalThis.__boomerangCollapseInProgress = true;
+
+  try {
+    return await navigate();
+  } finally {
+    globalThis.__boomerangCollapseInProgress = previous;
+  }
+}
+/* oxlint-enable no-underscore-dangle */
+
 const ScopeQuery = Type.Object({
   sessionId: Type.String(),
   done: Type.Function([Type.String()], Type.Void()),
@@ -34,6 +53,9 @@ const ScopeQuery = Type.Object({
 const instructions = `Start each finding title with a lowercase kebab-case ID. Reuse the ID across rounds.
 Before the human callouts, include one line in this format: REVIEW_PLAN {"verdict":"correct","ids":[]}
 Use the actual verdict. List actionable IDs in priority order, including P3s. Exclude dismissals and callouts. Use "blocked" if you need input.`;
+
+const fixStatus =
+  "End with REVIEW_FIXED on its own line once the fixes are complete and verified locally. Otherwise end with REVIEW_BLOCKED.";
 
 function parsePlan(reply: string) {
   const lines = [...reply.matchAll(/^[ \t]*REVIEW_PLAN[ \t]+(.+)$/gm)];
@@ -71,6 +93,7 @@ interface Loop extends Options {
     fixes?: string;
     queued?: string[];
     skipped?: string[];
+    limitReason?: string;
   }[];
   blockedReason?: string;
   startDiscussion?: ReturnType<typeof discussion>;
@@ -97,7 +120,7 @@ function handoff(loop: Loop) {
     if (!loop.repair && !/(?:^|\n)REVIEW_(?:FIXED|BLOCKED)$/.test(loop.reply)) {
       loop.repair = "Missing fix status.";
 
-      return "Do not use tools or edit files. Reply only REVIEW_FIXED if you completed and verified the fixes. Otherwise reply REVIEW_BLOCKED.";
+      return `Do not use tools or edit files. Report only the status of the previous pass. ${fixStatus}`;
     }
 
     return;
@@ -189,7 +212,9 @@ export function createReviewLoop(pi: ExtensionAPI, upstream: Upstream) {
 
     loop.phase = "opening";
 
-    loop.opening = upstream.start(loop.ctx, loop.scope.text, loop.controller.signal);
+    loop.opening = keepFiles(() =>
+      upstream.start(loop.ctx, loop.scope.text, loop.controller.signal),
+    );
 
     if (!(await loop.opening)) {
       stop(loop, "idle");
@@ -271,7 +296,9 @@ export function createReviewLoop(pi: ExtensionAPI, upstream: Upstream) {
 
     if (skipped.length) {
       const reason = `Attempt limit reached for ${skipped.join(", ")}.`;
-      loop.history.at(-1)!.skipped = skipped;
+      const round = loop.history.at(-1)!;
+      round.skipped = skipped;
+      round.limitReason = reason;
 
       if (skipped.length === plan.ids.length) {
         return { fix: false, reason };
@@ -316,10 +343,12 @@ Use this session's review summaries and fix reports plus any missing records bel
     const { fix, reason } = nextAction(loop);
     progress(loop, "summarizing");
 
-    const result = await upstream.finish(
-      loop.ctx,
-      fix ? "returnAndFix" : "returnAndSummarize",
-      () => active === loop && !loop.ctx.hasPendingMessages(),
+    const result = await keepFiles(() =>
+      upstream.finish(
+        loop.ctx,
+        fix ? "returnAndFix" : "returnAndSummarize",
+        () => active === loop && !loop.ctx.hasPendingMessages(),
+      ),
     );
 
     if (result !== "ok") {
@@ -352,7 +381,7 @@ Use this session's review summaries and fix reports plus any missing records bel
 
   function reviewContext(loop: Loop, prompt: string) {
     loop.phase = "review";
-    pi.setThinkingLevel(loop.reviewers[0]!.thinking ?? loop.thinking);
+    pi.setThinkingLevel(loop.reviewers[0]!.thinking);
 
     const context = [
       ...loop.scope.blocks,
@@ -395,7 +424,7 @@ Use this session's review summaries and fix reports plus any missing records bel
       `Fix only these findings, including P3s: ${queue.join(", ")}.`,
       skipped.length ? `Do not retry these findings: ${skipped.join(", ")}.` : "",
       "Do not stage, commit, push or publish.",
-      "End with REVIEW_FIXED on its own line, or REVIEW_BLOCKED if you need input.",
+      fixStatus,
     ]
       .filter(Boolean)
       .join("\n\n");
@@ -462,8 +491,35 @@ Use this session's review summaries and fix reports plus any missing records bel
     }
   });
 
+  async function waitForPeers(loop: Loop) {
+    // Pi clears ctx.signal before this hook, so Esc needs its own listener.
+    const { signal } = loop.controller;
+    const cancelled = Promise.withResolvers<void>();
+    const release = () => cancelled.resolve();
+    signal.addEventListener("abort", release, { once: true });
+
+    const unlisten = loop.ctx.ui.onTerminalInput((data) => {
+      if (active !== loop || !matchesKey(data, "escape")) {
+        return undefined;
+      }
+
+      void cancel().catch((error) => {
+        loop.ctx.ui.notify(`Could not leave the review branch: ${errorMessage(error)}`, "error");
+      });
+
+      return { consume: true };
+    });
+
+    try {
+      return await Promise.race([loop.pending, cancelled.promise]);
+    } finally {
+      unlisten();
+      signal.removeEventListener("abort", release);
+    }
+  }
+
   async function peerReply(loop: Loop) {
-    const next = await loop.pending;
+    const next = await waitForPeers(loop);
 
     if (!next || active !== loop) {
       return;
@@ -522,8 +578,7 @@ Use this session's review summaries and fix reports plus any missing records bel
     } else if (loop.plan?.verdict === "needs attention") {
       void inspect(loop).catch((error) => stop(loop, "error", errorMessage(error)));
     } else {
-      const skipped = loop.history.at(-1)!.skipped;
-      recap(loop, skipped ? `Attempt limit reached for ${skipped.join(", ")}.` : undefined);
+      recap(loop, loop.history.at(-1)!.limitReason);
     }
   }
 
@@ -544,11 +599,6 @@ Use this session's review summaries and fix reports plus any missing records bel
       finishFix(loop);
     } else {
       stop(loop, loop.blockedReason ? "blocked" : "done", loop.blockedReason);
-    }
-  });
-  pi.on("input", ({ source }) => {
-    if (active && source !== "extension") {
-      stop(active, "idle", "New input.");
     }
   });
   pi.on("tool_call", ({ toolName }) => {
@@ -601,13 +651,9 @@ Use this session's review summaries and fix reports plus any missing records bel
       loop.ctx.abort();
     }
 
-    if (opening) {
-      await opening;
-    }
-
-    if (reviewing || opening) {
+    if (reviewing || (opening && (await opening))) {
       await loop.ctx.waitForIdle();
-      await upstream.finish(loop.ctx, "returnOnly", () => false);
+      await keepFiles(() => upstream.finish(loop.ctx, "returnOnly", () => false));
     }
 
     return true;

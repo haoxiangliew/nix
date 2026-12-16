@@ -519,7 +519,7 @@ export async function chooseReview(
   provider: string,
   primary: string,
 ) {
-  const inline = args.trim().replace(/^custom(?:\\s+|$)/, "");
+  const inline = args.trim().replace(/^custom(?:\s+|$)/, "");
   const focus = inline || (await showEditor(pi, ctx))?.trim();
 
   if (!focus) {

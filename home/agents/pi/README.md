@@ -204,7 +204,14 @@ Omit `prompt` to open the editor. Use `$name` to include a skill. Each round ope
 | `correct`         | Fix remaining follow-ups and verify locally. Do not review again.  |
 | `blocked`         | Stop for input.                                                    |
 
-`/end-review` stops the loop and keeps edits. New input, model changes, session branch changes and questions from the agent also stop the loop.
+Messages sent while the agent works steer the current step. These stop the loop and keep edits:
+
+- `/end-review` or Esc
+- A new prompt between steps
+- A model or session branch change
+- A question from the agent
+
+Branch switches keep the current files, so pi-rewind-hook does not prompt.
 
 #### Settings
 

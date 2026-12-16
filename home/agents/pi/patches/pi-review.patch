@@ -41,11 +41,17 @@
 -				// Clear the editor (navigating to user message fills it with the message text)
 -				ctx.ui.setEditorText("");
 +				if (!draft.trim()) ctx.ui.setEditorText(draft);
-@@ -1171 +1173,2 @@
+@@ -1171 +1173,8 @@
 -		// Send as a user message that triggers a turn
 +		await ctx.waitForIdle();
-+		if (options?.signal?.aborted || ctx.hasPendingMessages()) return false;
-@@ -1306,90 +1308,0 @@
++		if (options?.signal?.aborted || ctx.hasPendingMessages()) {
++			if (useFreshSession && getReviewState(ctx)?.active) {
++				const result = await executeEndReviewAction(ctx, "returnOnly", { notifySuccess: false });
++				if (result !== "ok") throw new Error("Could not restore the original branch. Run /end-review to retry.");
++			}
++			return false;
++		}
+@@ -1306,90 +1314,0 @@
 -	// Register the /review command
 -	pi.registerCommand("review", {
 -		description: "Review code changes (PR, uncommitted, branch, commit, or folder)",
@@ -136,24 +142,24 @@
 -		},
 -	});
 -
-@@ -1457,0 +1371 @@
+@@ -1457,0 +1377 @@
 +		shouldFix?: () => boolean;
-@@ -1489,0 +1404 @@
+@@ -1489,0 +1410 @@
 +		preserveIds: boolean,
-@@ -1511 +1426,3 @@
+@@ -1511 +1432,3 @@
 -				customInstructions: REVIEW_SUMMARY_PROMPT,
 +				customInstructions: preserveIds
 +					? `${REVIEW_SUMMARY_PROMPT}\n\nKeep the primary reviewer's exact finding IDs in Findings and Fix Queue. Use the final verdict, not preliminary reports.`
 +					: REVIEW_SUMMARY_PROMPT,
-@@ -1553 +1470 @@
+@@ -1553 +1476 @@
 -		const summaryResult = await navigateWithSummary(ctx, originId, options.showSummaryLoader ?? false);
 +		const summaryResult = await navigateWithSummary(ctx, originId, options.showSummaryLoader ?? false, action === "returnAndFix" && !!options.shouldFix);
-@@ -1572 +1489 @@
+@@ -1572 +1495 @@
 -			if (!ctx.ui.getEditorText().trim()) {
 +			if (notifySuccess && !ctx.ui.getEditorText().trim()) {
-@@ -1580,0 +1498 @@
+@@ -1580,0 +1504 @@
 +		if (options.shouldFix && !options.shouldFix()) return "cancelled";
-@@ -1628,0 +1547,23 @@
+@@ -1628,0 +1553,23 @@
 +	const loop = createReviewLoop(pi, {
 +		rubric: REVIEW_RUBRIC,
 +		fixPrompt: REVIEW_FIX_FINDINGS_PROMPT,
@@ -177,5 +183,5 @@
 +		},
 +	});
 +
-@@ -1632,0 +1574 @@
+@@ -1632,0 +1580 @@
 +			if (await loop.cancel()) return;
