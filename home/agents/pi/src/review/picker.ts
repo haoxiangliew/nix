@@ -65,11 +65,10 @@ const suggestions = new Map<string, Adversary[]>([
 
 function cycle(
   level: Config["primaryThinking"],
-  step: number,
   session: ReturnType<ExtensionAPI["getThinkingLevel"]>,
 ) {
   const current = level === "inherit" ? session : level;
-  const next = levels[(levels.indexOf(current) + step + levels.length) % levels.length]!;
+  const next = levels[(levels.indexOf(current) + 1) % levels.length]!;
 
   return next === session ? "inherit" : next;
 }
@@ -160,12 +159,12 @@ function rowHints(row: Row, others: Adversary[]) {
   }
 
   if (row === "primary" || isModel(row)) {
-    return row === "primary"
-      ? ["+/- thinking"]
-      : ["Enter change model", "+/- thinking", "Backspace remove"];
+    const thinking = `${keyText("app.thinking.cycle")} thinking`;
+
+    return row === "primary" ? [thinking] : ["Enter change model", thinking, "Backspace remove"];
   }
 
-  return ["+/- adjust"];
+  return ["←→ adjust"];
 }
 
 async function pickSettings(
@@ -239,29 +238,35 @@ async function pickSettings(
     row = "start";
   }
 
-  function adjust(step: number) {
+  function cycleThinking() {
     if (row === "primary") {
-      config.primaryThinking = cycle(config.primaryThinking, step, session);
-    } else if (row === "maxFixPasses" || row === "maxAttemptsPerFinding") {
-      config[row] = Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, config[row] + step));
+      config.primaryThinking = cycle(config.primaryThinking, session);
     } else if (isModel(row) && others[row]) {
       const target = others[row]!;
-      const level = cycle(target.thinking ?? "inherit", step, session);
+      const level = cycle(target.thinking ?? "inherit", session);
       target.thinking = level === "inherit" ? undefined : level;
       changed.add(config.defaultMode);
     }
   }
 
-  function editRow(data: string, cursor: number) {
+  function adjust(step: number) {
+    if (row === "maxFixPasses" || row === "maxAttemptsPerFinding") {
+      config[row] = Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, config[row] + step));
+    }
+  }
+
+  function editRow(data: string, cursor: number, thinking: boolean) {
     if (matchesKey(data, "backspace") && isModel(row) && others[row]) {
       others.splice(row, 1);
       changed.add(config.defaultMode);
       row = rows()[cursor] ?? "start";
     } else if (matchesKey(data, "tab")) {
       toggleMode();
-    } else if (matchesKey(data, "-")) {
+    } else if (thinking) {
+      cycleThinking();
+    } else if (matchesKey(data, "left")) {
       adjust(-1);
-    } else if (matchesKey(data, "+")) {
+    } else if (matchesKey(data, "right")) {
       adjust(1);
     }
   }
@@ -439,7 +444,7 @@ async function pickSettings(
           } else if (keys.matches(data, "tui.select.down")) {
             row = options[(cursor + 1) % options.length]!;
           } else {
-            editRow(data, cursor);
+            editRow(data, cursor, keys.matches(data, "app.thinking.cycle"));
           }
 
           tui.requestRender();
