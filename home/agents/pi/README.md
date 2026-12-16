@@ -215,7 +215,7 @@ These stop the loop and keep edits:
 - A session branch change
 - A failed turn, or a review without a verdict
 
-`/continue-review` resumes a stopped loop from its unfinished step. The notice above the editor shows why it stopped.
+`/continue-review` resumes a stopped **Review & fix** loop from its unfinished step, until pi reloads. The notice above the editor shows why it stopped.
 
 #### Settings
 

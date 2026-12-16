@@ -160,15 +160,15 @@ export function createReviewLoop(pi: ExtensionAPI, upstream: Upstream) {
   let stopped: Loop | undefined;
   let picking = false;
 
-  function setTools(loop: Loop, on: boolean) {
-    if (!loop.autoFix) {
-      return;
-    }
+  // Pi rebuilds the active tools from the transcript on each navigation.
+  function syncTools() {
+    const tools = pi.getActiveTools();
+    const others = tools.filter((name) => name !== VERDICT_TOOL && name !== FIXES_TOOL);
+    const wanted = active?.autoFix ? [...others, VERDICT_TOOL, FIXES_TOOL] : others;
 
-    const others = pi
-      .getActiveTools()
-      .filter((name) => name !== VERDICT_TOOL && name !== FIXES_TOOL);
-    pi.setActiveTools(on ? [...others, VERDICT_TOOL, FIXES_TOOL] : others);
+    if (wanted.length !== tools.length) {
+      pi.setActiveTools(wanted);
+    }
   }
 
   function hasPendingWork(loop: Loop) {
@@ -200,9 +200,13 @@ export function createReviewLoop(pi: ExtensionAPI, upstream: Upstream) {
     const session = ctx.sessionManager.getSessionId();
     let text: string | undefined;
 
-    if (active?.sessionId === session) {
-      text = "Review loop active, stop with /end-review";
-    } else if (!active && stopped?.stopReason && stopped.sessionId === session) {
+    // Review only keeps pi-review's own notice.
+    if (active) {
+      text =
+        active.autoFix && active.sessionId === session
+          ? "Review loop active, stop with /end-review"
+          : undefined;
+    } else if (stopped?.stopReason && stopped.sessionId === session) {
       const leave = upstream.reviewing(ctx) ? ", or return with /end-review" : "";
       text = `Review loop stopped: ${stopped.stopReason} Continue with /continue-review${leave}`;
     }
@@ -227,10 +231,9 @@ export function createReviewLoop(pi: ExtensionAPI, upstream: Upstream) {
     }
 
     active = undefined;
-    stopped = state === "idle" || state === "error" ? loop : undefined;
+    stopped = loop.autoFix && (state === "idle" || state === "error") ? loop : undefined;
     loop.stopReason = reason;
     loop.controller.abort();
-    setTools(loop, false);
     upstream.refresh(loop.ctx);
     showNotice(loop.ctx);
 
@@ -322,7 +325,6 @@ export function createReviewLoop(pi: ExtensionAPI, upstream: Upstream) {
       };
       stopped = undefined;
       const loop = active;
-      setTools(loop, true);
       showNotice(loop.ctx);
       void inspect(loop).catch((error) => stop(loop, "error", errorMessage(error)));
     } finally {
@@ -515,6 +517,7 @@ Use this session's review summaries and fix reports plus any missing records bel
     }
   });
   pi.on("before_agent_start", (event) => {
+    syncTools();
     const loop = active;
 
     if (!loop) {
@@ -901,7 +904,6 @@ Use this session's review summaries and fix reports plus any missing records bel
       awaiting: false,
     });
     active = loop;
-    setTools(loop, true);
     showNotice(loop.ctx);
     void continueLoop(loop).catch((error) => stop(loop, "error", errorMessage(error)));
   }
