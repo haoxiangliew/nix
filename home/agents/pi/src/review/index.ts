@@ -100,6 +100,9 @@ interface Loop extends Omit<SavedLoop, "version" | "attempts" | "fixed"> {
   nudged: boolean;
   // Waiting on background work before the missing tool call.
   awaiting: boolean;
+  fixNext?: boolean;
+  // Back from the review, so a completion run takes the fix pass.
+  fixDue?: boolean;
 }
 
 function executing(loop: Loop | undefined) {
@@ -503,6 +506,7 @@ Use this session's review summaries and fix reports plus any missing records bel
     loop.phase = "returning";
     const { fix, reason } = nextAction(loop);
     progress(loop, "summarizing");
+    loop.fixNext = fix;
 
     const result = await upstream.finish(
       loop.ctx,
@@ -510,12 +514,17 @@ Use this session's review summaries and fix reports plus any missing records bel
       async () => {
         // Let prompts sent between steps finish before the fix prompt.
         await loop.ctx.waitForIdle();
+        loop.fixDue = false;
 
-        return active === loop;
+        // A completion that ran meanwhile may have taken the fix pass.
+        return active === loop && loop.phase === "returning";
       },
     );
 
-    if (result !== "ok") {
+    loop.fixNext = false;
+    loop.fixDue = false;
+
+    if (result !== "ok" && !(result === "cancelled" && loop.phase !== "returning")) {
       throw new Error("Could not return from review. Run /end-review to retry.");
     }
 
@@ -623,11 +632,15 @@ Use this session's review summaries and fix reports plus any missing records bel
       return;
     }
 
-    if (event.messageType === "custom") {
-      return;
-    }
+    let content: string | undefined;
 
-    const content = stepContext(loop, event.prompt);
+    // Otherwise the agent acts on the fresh review summary outside the loop.
+    if (event.messageType === "custom" && loop.fixDue && loop.plan) {
+      loop.fixDue = false;
+      content = `${upstream.fixPrompt}\n\n${fixContext(loop, loop.plan)}`;
+    } else if (event.messageType !== "custom") {
+      content = stepContext(loop, event.prompt);
+    }
 
     // Prompts sent between steps run unchanged.
     if (content === undefined) {
@@ -910,6 +923,7 @@ Use this session's review summaries and fix reports plus any missing records bel
   pi.on("session_tree", ({ summaryEntry }, ctx) => {
     if (active?.phase === "returning" && summaryEntry) {
       active.history.at(-1)!.review = summaryEntry.summary;
+      active.fixDue = active.fixNext;
     } else if (active && active.phase !== "opening" && active.phase !== "returning") {
       stop(active, "idle", "Session branch changed.");
     }
