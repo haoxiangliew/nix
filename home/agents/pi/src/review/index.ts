@@ -624,10 +624,6 @@ Use this session's review summaries and fix reports plus any missing records bel
     }
 
     if (event.messageType === "custom") {
-      if (event.message.customType === "review-recap" && loop.phase === "recapQueued") {
-        loop.phase = "recap";
-      }
-
       return;
     }
 
@@ -647,6 +643,15 @@ Use this session's review summaries and fix reports plus any missing records bel
       : undefined;
   });
   pi.on("message_end", ({ message }) => {
+    // The recap can join a run that other queued messages start.
+    if (
+      active?.phase === "recapQueued" &&
+      message.role === "custom" &&
+      message.customType === "review-recap"
+    ) {
+      active.phase = "recap";
+    }
+
     const loop = executing(active);
 
     if (loop && message.role === "assistant" && !loop.nudged) {
