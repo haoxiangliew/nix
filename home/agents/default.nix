@@ -132,6 +132,9 @@ let
       $out/src/delivery-observer.ts \
       $out/src/shared-sandbox-core.ts \
       --replace-fail 'process.execPath' '"${lib.getExe pkgs.unstable.bun}"'
+    # A watch launch replies after its first check, which can take 15 seconds.
+    substituteInPlace $out/src/shared-work-client.mjs \
+      --replace-fail 'subagentLaunch ? 120_000 : 5000' 'subagentLaunch ? 120_000 : trackLaunchOutcome ? 20_000 : 5000'
     cp -rL ${
       nodeModules {
         packages = lockDependencies "pi-better-background-tasks";
