@@ -4,6 +4,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 
+import { errorMessage } from "../core/index.ts";
 import { chatgptClaim } from "./openai-token.ts";
 
 // Values are per account.
@@ -43,6 +44,8 @@ const CATALOG_TTL_MS = 5 * 60_000;
 
 const CATALOG_RETRY_MS = 30_000;
 
+const CATALOG_MAX_AGE_MS = 30 * 60_000;
+
 const CATALOG_TIMEOUT_MS = 5_000;
 
 const VERSION_TTL_MS = 60 * 60_000;
@@ -55,8 +58,11 @@ interface CatalogRequest {
 
 interface CatalogEntry {
   startedAt: number;
+  refreshAt: number;
   failed: boolean;
-  refreshing: boolean;
+  // The running refresh.
+  pending: CatalogEntry | undefined;
+  refreshError: Error | undefined;
   models: Promise<CodexModels>;
 }
 
@@ -66,8 +72,9 @@ interface Shared {
 }
 
 declare global {
-  // Pi gives each extension its own module cache.
-  var piCodexCatalog: Shared | undefined;
+  // Pi gives each extension its own module cache. /reload keeps globals, so rename this
+  // when the entry format changes.
+  var piCodexCatalogV2: Shared | undefined;
 }
 
 function accountId(token: string): string {
@@ -176,7 +183,16 @@ function codexVersion(shared: Shared): Promise<string> {
 function start(shared: Shared, { url, headers }: CatalogRequest): CatalogEntry {
   const models = (async () => download(url, headers, await codexVersion(shared)))();
 
-  const entry: CatalogEntry = { startedAt: Date.now(), failed: false, refreshing: false, models };
+  const startedAt = Date.now();
+
+  const entry: CatalogEntry = {
+    startedAt,
+    refreshAt: startedAt + CATALOG_TTL_MS,
+    failed: false,
+    pending: undefined,
+    refreshError: undefined,
+    models,
+  };
 
   // Callers get the error from models.
   models.catch(() => {
@@ -186,12 +202,44 @@ function start(shared: Shared, { url, headers }: CatalogRequest): CatalogEntry {
   return entry;
 }
 
+// Without a running refresh, the last one failed and the next waits for CATALOG_RETRY_MS.
+function current(entry: CatalogEntry): Promise<CodexModels> {
+  const age = Date.now() - entry.startedAt;
+
+  if (age <= CATALOG_MAX_AGE_MS) {
+    return entry.models;
+  }
+
+  if (entry.pending !== undefined) {
+    return entry.pending.models;
+  }
+
+  throw new Error(
+    `The openai-codex model catalog is ${Math.round(age / 60_000)} minutes old and couldn't be refreshed: ${errorMessage(entry.refreshError)}`,
+    { cause: entry.refreshError },
+  );
+}
+
+function refresh(shared: Shared, request: CatalogRequest, entry: CatalogEntry): void {
+  const next = start(shared, request);
+
+  entry.pending = next;
+  void next.models.then(
+    () => shared.entries.set(request.account, next),
+    (cause: unknown) => {
+      entry.pending = undefined;
+      entry.refreshAt = Date.now() + CATALOG_RETRY_MS;
+      entry.refreshError = cause instanceof Error ? cause : new Error(String(cause));
+    },
+  );
+}
+
 export async function codexAccount(ctx: ExtensionContext, model: Model<Api>): Promise<string> {
   return (await catalogRequest(ctx, model)).account;
 }
 
 export async function codexModels(ctx: ExtensionContext, model: Model<Api>): Promise<CodexModels> {
-  const shared = (globalThis.piCodexCatalog ??= { entries: new Map() });
+  const shared = (globalThis.piCodexCatalogV2 ??= { entries: new Map() });
   const request = await catalogRequest(ctx, model);
   const entry = shared.entries.get(request.account);
   const age = entry === undefined ? Infinity : Date.now() - entry.startedAt;
@@ -204,13 +252,9 @@ export async function codexModels(ctx: ExtensionContext, model: Model<Api>): Pro
     return fresh.models;
   }
 
-  if (!entry.failed && !entry.refreshing && age > CATALOG_TTL_MS) {
-    const next = start(shared, request);
-    const replace = () => shared.entries.set(request.account, next);
-
-    entry.refreshing = true;
-    void next.models.then(replace, replace);
+  if (!entry.failed && entry.pending === undefined && Date.now() >= entry.refreshAt) {
+    refresh(shared, request, entry);
   }
 
-  return entry.models;
+  return current(entry);
 }

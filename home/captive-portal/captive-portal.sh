@@ -72,11 +72,14 @@ confirm "${bold}1/4${reset} turn DNS-over-TLS off on $link?" || {
 	echo "     nothing changed."
 	exit 0
 }
+# An interrupt can land after resolvectl applies the change.
+dot_off=1
 if ! resolvectl dnsovertls "$link" no; then
+	# Nothing changed, so skip the revert.
+	dot_off=0
 	echo "     could not turn it off, try: sudo resolvectl dnsovertls $link no" >&2
 	exit 1
 fi
-dot_off=1
 resolvectl flush-caches || true
 echo "     ${dim}$(protocols)${reset}"
 

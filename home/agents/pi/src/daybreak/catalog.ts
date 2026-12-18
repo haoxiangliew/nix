@@ -100,6 +100,15 @@ function save(scope: string, programs: Programs): void {
   writePrivateFile(savedPath(), JSON.stringify({ scope, models }));
 }
 
+// The caller drops errors once the session ends, so report write failures here.
+function persist(ctx: ExtensionContext, write: () => void): void {
+  try {
+    write();
+  } catch (cause) {
+    ctx.ui.notify(`Couldn't save the Daybreak catalog: ${errorMessage(cause)}`, "warning");
+  }
+}
+
 function scopeOf(account: string): string {
   return createHash("sha256").update(account).digest("hex");
 }
@@ -144,7 +153,7 @@ function codexModel(ctx: ExtensionContext): Model<Api> | undefined {
   return ctx.modelRegistry.getAll().find(({ provider }) => provider === PROVIDER);
 }
 
-export interface DaybreakCatalog {
+interface DaybreakCatalog {
   refresh(ctx: ExtensionContext): Promise<void>;
 }
 
@@ -212,7 +221,7 @@ export function daybreakCatalog(pi: ExtensionAPI): DaybreakCatalog {
 
     if (saved !== undefined && saved.scope !== scope) {
       saved = undefined;
-      rmSync(savedPath(), { force: true });
+      persist(ctx, () => rmSync(savedPath(), { force: true }));
     }
 
     show(ctx, saved?.programs);
@@ -233,7 +242,7 @@ export function daybreakCatalog(pi: ExtensionAPI): DaybreakCatalog {
 
     if (!samePrograms(saved?.programs, programs)) {
       saved = { scope, programs };
-      save(scope, programs);
+      persist(ctx, () => save(scope, programs));
     }
 
     show(ctx, programs);

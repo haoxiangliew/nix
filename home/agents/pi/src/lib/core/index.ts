@@ -6,6 +6,8 @@ export * from "./files.ts";
 
 export * from "./lines.ts";
 
+export * from "./models.ts";
+
 export * from "./offline.ts";
 
 export * from "./paths.ts";

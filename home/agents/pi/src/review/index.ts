@@ -12,7 +12,7 @@ import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 
 import { describePending, pendingWork } from "../lib/agents/pending-work.ts";
-import { errorMessage } from "../lib/core/index.ts";
+import { errorMessage, modelKey } from "../lib/core/index.ts";
 import { chooseReview } from "./picker.ts";
 import { discussion, expandScope, registerReportTool, type Raised } from "./round.ts";
 import {
@@ -410,7 +410,7 @@ export function createReviewLoop(pi: ExtensionAPI, upstream: Upstream) {
   }
 
   async function begin(args: string, ctx: ExtensionCommandContext, primary: Model) {
-    const model = `${primary.provider}/${primary.id}`;
+    const model = modelKey(primary);
     const options = await chooseReview(pi, ctx, args, primary.provider, model);
 
     if (!options || !(await leaveReview(ctx))) {

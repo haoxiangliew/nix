@@ -19,7 +19,16 @@ import {
   type Store,
   type Value,
 } from "../../lib/binary/x64.ts";
-import { laneOffsets, omissionKinds, requestPath, searchLimit, unsigned } from "./constants.ts";
+import {
+  bodyMarker as expectedBody,
+  checksumPlaceholder,
+  laneOffsets,
+  modelMarker as expectedModel,
+  omissionKinds,
+  requestPath,
+  searchLimit,
+  unsigned,
+} from "./constants.ts";
 
 // Needle sources of the request path, body marker, placeholder, and model marker searches.
 const searchSources = ["stack", "integer", "stack", "integer"] as const;
@@ -282,9 +291,11 @@ interface ChecksumWrite {
 function leaMemory(instruction: Instruction | undefined): Memory | undefined {
   const memory = instruction?.operands[1];
 
+  // RIP-relative displacements are absolute addresses, not offsets.
   return instruction?.mnemonic === Mnemonic.Lea &&
     memory?.kind === "memory" &&
     !isStack(memory) &&
+    memory.base !== Register.RIP &&
     memory.index === Register.None
     ? memory
     : undefined;
@@ -514,7 +525,10 @@ export function extractElfCliSigner(bytes: Buffer): CliSignerConfig {
     searchBytes(image, call),
   );
 
-  requireSupported(path!.equals(requestPath));
+  requireSupported(path!.equals(requestPath), "x64 request path");
+  requireSupported(bodyMarker!.equals(expectedBody), "x64 body marker");
+  requireSupported(modelMarker!.equals(expectedModel), "x64 model marker");
+  requireSupported(placeholder!.equals(checksumPlaceholder), "x64 placeholder");
 
   return {
     seed: seed.value,

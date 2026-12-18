@@ -123,11 +123,20 @@ function unchanged(
   identifiers: AnyNode[],
 ): void {
   for (const node of walk(body)) {
-    if (node.type !== "AssignmentExpression" && node.type !== "UpdateExpression") {
+    let target: AnyNode;
+
+    if (node.type === "AssignmentExpression") {
+      target = node.left;
+    } else if (node.type === "UpdateExpression") {
+      target = node.argument;
+    } else if (
+      (node.type === "ForInStatement" || node.type === "ForOfStatement") &&
+      node.left.type !== "VariableDeclaration"
+    ) {
+      target = node.left;
+    } else {
       continue;
     }
-
-    let target: AnyNode = node.type === "AssignmentExpression" ? node.left : node.argument;
 
     while (target.type === "MemberExpression") {
       target = target.object;

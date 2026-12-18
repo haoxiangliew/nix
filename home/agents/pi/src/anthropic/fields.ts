@@ -146,8 +146,11 @@ export function toolsUsedValue(names: readonly string[]): string {
   return `[${entries.join(",")}]`;
 }
 
+// encodeURIComponent throws on a lone surrogate.
 function encodeToolName(name: string): string {
-  return name.replace(/%|[;=, ]|[^\x20-\x7e]/gu, (character) => encodeURIComponent(character));
+  return name
+    .toWellFormed()
+    .replace(/%|[;=, ]|[^\x20-\x7e]/gu, (character) => encodeURIComponent(character));
 }
 
 export function toolDurationsValue(runs: readonly ToolRun[]): string | undefined {

@@ -120,9 +120,13 @@ export default function (pi: ExtensionAPI) {
     const { model } = ctx;
     const { payload } = event;
 
+    if (model?.provider !== PROVIDER) {
+      return;
+    }
+
     request = undefined;
 
-    if (model?.provider !== PROVIDER || !Value.Check(Payload, payload)) {
+    if (!Value.Check(Payload, payload)) {
       return;
     }
 
@@ -165,7 +169,7 @@ export default function (pi: ExtensionAPI) {
     const { message } = event;
     const sent = request;
 
-    if (message.role !== "assistant" || sent === undefined) {
+    if (message.role !== "assistant" || message.provider !== PROVIDER || sent === undefined) {
       return;
     }
 

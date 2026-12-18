@@ -89,6 +89,7 @@ export function speedSwitch(
   ttlMs: number,
   { from, to, replays }: Speeds,
 ): SpeedSwitch | undefined {
+  // Invalid settings fail /fast rather than switch without the cost estimate.
   const { minTokens } = loadSettings(SUMMARY_FORK_KEY, SummaryFork).idle;
   const tokens = ctx.isIdle() ? warmTokens(ctx, model, ttlMs) : undefined;
 

@@ -2,10 +2,12 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Static, TSchema } from "typebox";
 
 import { getAgentDir, SettingsManager } from "@earendil-works/pi-coding-agent";
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
+
+import { replaceFile } from "./files.ts";
 
 type SettingsError = ReturnType<typeof Value.Errors>[number];
 
@@ -105,7 +107,6 @@ type Setting =
 // A slash separates nested keys. An undefined value removes the key.
 export function saveSetting(key: string, value: Setting | undefined): void {
   const path = settingsPath();
-  const tmp = `${path}.${process.pid}.tmp`;
   const settings = readSettings();
   let parent = "";
 
@@ -118,6 +119,7 @@ export function saveSetting(key: string, value: Setting | undefined): void {
   }
 
   Value.Pointer.Set(settings, `/${key}`, value);
-  writeFileSync(tmp, `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 });
-  renameSync(tmp, path);
+  const mode = existsSync(path) ? statSync(path).mode & 0o777 : 0o600;
+
+  replaceFile(path, `${JSON.stringify(settings, null, 2)}\n`, mode);
 }

@@ -34,11 +34,11 @@ export function uniquePattern(words: readonly number[], pattern: Pattern, detail
   return found;
 }
 
-export function isAdrp(word: number): boolean {
+function isAdrp(word: number): boolean {
   return masked(word, 0x9f000000) === 0x90000000;
 }
 
-export function isCall(word: number): boolean {
+function isCall(word: number): boolean {
   return masked(word, 0xfc000000) === 0x94000000;
 }
 

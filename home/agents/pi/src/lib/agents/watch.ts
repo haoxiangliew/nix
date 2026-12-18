@@ -31,7 +31,7 @@ const SETTLED = new Set(["idle", "done", "blocked", "error"]);
 // These need the user, so they count even before the agent worked.
 const URGENT = new Set(["blocked", "error"]);
 
-export const WILL_MESSAGE = "You'll get a message when it's done, idle, blocked, or failed.";
+const WILL_MESSAGE = "You'll get a message when it's done, idle, blocked, or failed.";
 
 export interface Agent {
   pane: string;
@@ -45,12 +45,12 @@ export interface Subscription {
   close(): void;
 }
 
-export type Request =
+type Request =
   | { kind: "watch" }
   | { kind: "prompt"; prompt: string }
   | { kind: "keys"; keys: string[] };
 
-export interface Backend {
+interface Backend {
   // Names the multiplexer in messages, such as `Rex`.
   title: string;
   // Prefix of the multiplexer's tools, such as `rex` in rex_read.

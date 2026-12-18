@@ -12,7 +12,7 @@ import {
 import { matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { Type, type Static } from "typebox";
 
-import { loadSettings, saveSetting } from "../lib/core/index.ts";
+import { loadOrReport, modelKey, saveSetting } from "../lib/core/index.ts";
 
 const levels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
@@ -105,16 +105,12 @@ function modelColumn(width: number) {
   return Math.min(35, width - (width >= 46 ? 20 : 9));
 }
 
-function modelId(model: { provider: string; id: string }) {
-  return `${model.provider}/${model.id}`;
-}
-
 function chooseModel(ctx: ExtensionContext, excluded: Set<string>, current?: string) {
   const registry = ctx.modelRegistry;
-  const available = () => registry.getAvailable().filter((m) => !excluded.has(modelId(m)));
+  const available = () => registry.getAvailable().filter((m) => !excluded.has(modelKey(m)));
   const models = available();
-  const eligible = new Set(models.map(modelId));
-  const scoped = ctx.scopedModels.filter(({ model }) => eligible.has(modelId(model)));
+  const eligible = new Set(models.map(modelKey));
+  const scoped = ctx.scopedModels.filter(({ model }) => eligible.has(modelKey(model)));
 
   const runtime: Pick<ModelRuntime, "getAvailableSnapshot" | "getModel" | "getError" | "refresh"> =
     {
@@ -128,11 +124,11 @@ function chooseModel(ctx: ExtensionContext, excluded: Set<string>, current?: str
     (tui, _theme, _keys, done) =>
       new ModelSelectorComponent(
         tui,
-        models.find((m) => modelId(m) === current),
+        models.find((m) => modelKey(m) === current),
         // SAFETY: Pi 1.10's selector calls only the four methods checked by Pick.
         runtime as ModelRuntime, // oxlint-disable-line typescript/no-unsafe-type-assertion
         scoped,
-        (model) => done(modelId(model)),
+        (model) => done(modelKey(model)),
         () => done(undefined),
       ),
     { blocked: { kind: "question", message: "Choose an adversary" } },
@@ -169,14 +165,13 @@ function rowHints(row: Row, others: Adversary[]) {
 
 async function pickSettings(
   ctx: ExtensionContext,
+  config: Config,
   provider: string,
   primary: string,
   session: ReturnType<ExtensionAPI["getThinkingLevel"]>,
 ) {
-  const config = loadSettings("review", Config);
-
   function readCatalog(): Catalog {
-    return new Map(ctx.modelRegistry.getAvailable().map((m) => [modelId(m), m.name || m.id]));
+    return new Map(ctx.modelRegistry.getAvailable().map((m) => [modelKey(m), m.name || m.id]));
   }
 
   let catalog = readCatalog();
@@ -524,6 +519,13 @@ export async function chooseReview(
   provider: string,
   primary: string,
 ) {
+  // Check the settings before the user writes a focus.
+  const saved = loadOrReport(ctx, "Review", "review", Config);
+
+  if (saved === undefined) {
+    return undefined;
+  }
+
   const inline = args.trim().replace(/^custom(?:\s+|$)/, "");
   const focus = inline || (await showEditor(pi, ctx))?.trim();
 
@@ -532,7 +534,7 @@ export async function chooseReview(
   }
 
   const session = pi.getThinkingLevel();
-  const choice = await pickSettings(ctx, provider, primary, session);
+  const choice = await pickSettings(ctx, saved, provider, primary, session);
 
   if (!choice) {
     return undefined;
@@ -557,11 +559,11 @@ export async function chooseReview(
 }
 
 function checkSelection(ctx: ExtensionContext, primary: string, others: Adversary[]) {
-  if (!ctx.model || modelId(ctx.model) !== primary || !ctx.isIdle() || ctx.hasPendingMessages()) {
+  if (!ctx.model || modelKey(ctx.model) !== primary || !ctx.isIdle() || ctx.hasPendingMessages()) {
     throw new Error("Session changed. Run /review again.");
   }
 
-  const available = new Set(ctx.modelRegistry.getAvailable().map(modelId));
+  const available = new Set(ctx.modelRegistry.getAvailable().map(modelKey));
 
   for (const { model } of others) {
     if (!available.has(model)) {

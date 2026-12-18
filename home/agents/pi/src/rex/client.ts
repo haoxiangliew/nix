@@ -221,13 +221,13 @@ const StatusRemoved = Type.Object({ ids: Type.Array(Type.String()), reason: Type
 // A reset, eviction or suspension can remove records while the program still runs.
 const GONE = new Set(["child_exited", "prompt", "foreground"]);
 
-export type RexEvent =
+type RexEvent =
   | { kind: "connected"; pid?: number }
   | { kind: "status"; block: string; id: string; status: string }
   | { kind: "removed"; block: string; ids: string[] }
   | { kind: "exited"; block: string };
 
-export type PaneEvent = Exclude<RexEvent, { kind: "connected" }>;
+type PaneEvent = Exclude<RexEvent, { kind: "connected" }>;
 
 // Stop on unknown event shapes rather than miss a state change.
 function invalid(what: string, payload: string): Error {
@@ -312,7 +312,7 @@ export function paneStatus() {
   };
 }
 
-export function parseEvent(line: string): RexEvent | undefined {
+function parseEvent(line: string): RexEvent | undefined {
   const parsed: unknown = JSON.parse(line);
 
   if (!Value.Check(ServerEvent, parsed)) {

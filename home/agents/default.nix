@@ -118,7 +118,6 @@ let
   piExtensions = pkgs.runCommand "pi-extensions" { } ''
     mkdir -p "$out"
     ${lib.concatMapAttrsStringSep "\n" (name: source: ''
-      mkdir -p "$out"/${lib.escapeShellArg (dirOf name)}
       cp -rL ${lib.escapeShellArg "${source}"} "$out"/${lib.escapeShellArg name}
     '') config.programs.pi-coding-agent.extensions}
   '';

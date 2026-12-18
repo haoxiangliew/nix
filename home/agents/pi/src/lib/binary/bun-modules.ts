@@ -9,7 +9,7 @@ export interface BunModule {
   source: Buffer;
 }
 
-export interface StandaloneGraph {
+interface StandaloneGraph {
   modules: BunModule[];
   program?: Buffer;
 }

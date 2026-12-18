@@ -46,14 +46,25 @@ local function setting(key)
   return value
 end
 
+-- git resolves a relative path against the main checkout, but exists and realpath don't.
+local function absolute(path, source)
+  if path:sub(1, 1) ~= "/" then
+    fail(("%s must be an absolute path or start with ~/, not `%s`."):format(source, path))
+  end
+
+  return path
+end
+
 local function directory()
   local from_env = os.getenv("REX_WORKTREES_DIR")
 
   if from_env ~= nil and from_env ~= "" then
-    return expand(from_env)
+    return absolute(expand(from_env), "REX_WORKTREES_DIR")
   end
 
-  return expand(setting("directory") or DEFAULT_DIR)
+  local source = ("`directory` in %s"):format(tildify(SETTINGS))
+
+  return absolute(expand(setting("directory") or DEFAULT_DIR), source)
 end
 
 local function git(cwd, args, timeout)

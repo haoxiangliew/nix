@@ -7,7 +7,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 
@@ -64,19 +64,10 @@ function folders(roots: string[], cwd: string): string[] {
     return [];
   }
 
-  const chain: string[] = [];
+  const base = root;
+  const parts = relative(base, cwd).split(sep).filter(Boolean);
 
-  for (let dir = cwd; ; dir = dirname(dir)) {
-    chain.unshift(dir);
-
-    if (dir === root) {
-      return chain;
-    }
-
-    if (dirname(dir) === dir) {
-      throw new Error(`${root} doesn't contain ${cwd}`);
-    }
-  }
+  return [base, ...parts.map((_, index) => join(base, ...parts.slice(0, index + 1)))];
 }
 
 const VARIABLE = /\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/g;

@@ -19,7 +19,13 @@ import { Value } from "typebox/value";
 
 import { codexModels, type CodexModel, type CodexModels } from "../lib/accounts/index.ts";
 import { expiringCacheTtlMs, forkReplays } from "../lib/context/index.ts";
-import { errorMessage, loadOrReport, loadSettings, saveSetting } from "../lib/core/index.ts";
+import {
+  errorMessage,
+  loadOrReport,
+  loadSettings,
+  modelKey,
+  saveSetting,
+} from "../lib/core/index.ts";
 import { speedSwitch, type SpeedSwitch } from "./speed-switch.ts";
 
 const Config = Type.Object(
@@ -108,10 +114,6 @@ interface Request {
 const NEXT: Record<Speed, Speed> = { off: "fast", fast: "ultrafast", ultrafast: "off" };
 
 const PREVIOUS: Record<Speed, Speed> = { off: "ultrafast", fast: "off", ultrafast: "fast" };
-
-function modelKey(model: Model<Api>): string {
-  return `${model.provider}/${model.id}`;
-}
 
 function savedSpeed(model: Model<Api>): Speed {
   return loadSettings("fastMode", FastMode)[modelKey(model)] ?? "off";

@@ -45,7 +45,7 @@ const written = new Set([
   OpAccess.ReadCondWrite,
 ]);
 
-export type Operand =
+type Operand =
   | { kind: "register"; register: Register }
   | { kind: "immediate"; value: bigint }
   | { kind: "branch"; address: number }
@@ -173,26 +173,42 @@ function copyInstruction(
 }
 
 // Copy decoded values before freeing WebAssembly objects.
+function decodeNext(decoder: Decoder, factory: InstructionInfoFactory): Instruction | undefined {
+  const decoded = decoder.decode();
+
+  try {
+    return copyInstruction(decoded, factory);
+  } finally {
+    decoded.free();
+  }
+}
+
+function withDecoder<T>(
+  bytes: Buffer,
+  use: (decoder: Decoder, factory: InstructionInfoFactory) => T,
+): T {
+  const decoder = new Decoder(64, bytes, DecoderOptions.None);
+  const factory = new InstructionInfoFactory();
+
+  try {
+    return use(decoder, factory);
+  } finally {
+    factory.free();
+    decoder.free();
+  }
+}
+
 export function decodeX64(
   bytes: Buffer,
   address: number,
   stop: (instruction: Instruction) => boolean = () => false,
 ): Instruction[] | undefined {
-  const decoder = new Decoder(64, bytes, DecoderOptions.None);
-  const factory = new InstructionInfoFactory();
-  decoder.ip = BigInt(address);
-  const result: Instruction[] = [];
+  return withDecoder(bytes, (decoder, factory) => {
+    decoder.ip = BigInt(address);
+    const result: Instruction[] = [];
 
-  try {
     while (decoder.canDecode) {
-      const decoded = decoder.decode();
-      let instruction: Instruction | undefined;
-
-      try {
-        instruction = copyInstruction(decoded, factory);
-      } finally {
-        decoded.free();
-      }
+      const instruction = decodeNext(decoder, factory);
 
       if (instruction === undefined) {
         return undefined;
@@ -204,12 +220,9 @@ export function decodeX64(
         break;
       }
     }
-  } finally {
-    factory.free();
-    decoder.free();
-  }
 
-  return result;
+    return result;
+  });
 }
 
 export function decodeSignificant(
@@ -252,7 +265,7 @@ export interface Store {
   value: Value | undefined;
 }
 
-export interface Analysis {
+interface Analysis {
   calls: Call[];
   stores: Store[];
 }
@@ -492,24 +505,29 @@ export function reachableCode(image: X64Elf, entry: number, end: number): Instru
   const limit = Math.min(end, textEnd);
   const pending = new Set([entry]);
   const decoded = new Map<number, Instruction>();
+  // An instruction that starts before the limit can extend up to 15 bytes past it.
+  const bytes = image.code(entry, Math.min(textEnd, limit + 15) - entry);
 
-  while (pending.size > 0) {
-    const current = Math.min(...pending);
-    pending.delete(current);
+  withDecoder(bytes, (decoder, factory) => {
+    while (pending.size > 0) {
+      const current = Math.min(...pending);
+      pending.delete(current);
 
-    if (current < entry || current >= limit || decoded.has(current)) {
-      continue;
+      if (current < entry || current >= limit || decoded.has(current)) {
+        continue;
+      }
+
+      decoder.position = current - entry;
+      decoder.ip = BigInt(current);
+      requireSupported(decoder.canDecode);
+      const instruction = decodeNext(decoder, factory);
+
+      requireSupported(instruction !== undefined);
+      requireSupported(decoded.size < 2048);
+      decoded.set(current, instruction);
+      successors(instruction).forEach((address) => pending.add(address));
     }
-
-    const [instruction] = requireCode(
-      decodeX64(image.code(current, Math.min(15, textEnd - current)), current, () => true),
-    );
-
-    requireSupported(instruction !== undefined);
-    requireSupported(decoded.size < 2048);
-    decoded.set(current, instruction);
-    successors(instruction).forEach((address) => pending.add(address));
-  }
+  });
 
   const body = [...decoded.values()].toSorted((left, right) => left.address - right.address);
   requireSupported(

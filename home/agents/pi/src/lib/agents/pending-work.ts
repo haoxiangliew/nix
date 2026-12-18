@@ -117,29 +117,46 @@ function entries(directory: string): string[] {
   }
 }
 
+type StartTimes = (pid: number) => string | undefined;
+
 // Match the start time format in pi-better-background-tasks.
-function startTime(pid: number): string | undefined {
-  try {
-    const started = execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      timeout: 2000,
-    });
+function readStartTimes(): Map<number, string> {
+  const output = execFileSync("ps", ["-A", "-o", "pid=,lstart="], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"],
+    timeout: 2000,
+  });
 
-    return started.trim() || undefined;
-  } catch (error) {
-    // ps exits with 1 when no process has the PID.
-    if (error instanceof Error && "status" in error && error.status === 1) {
-      return undefined;
+  const table = new Map<number, string>();
+
+  for (const line of output.split("\n")) {
+    const match = /^\s*(\d+)\s+(\S.*?)\s*$/.exec(line);
+
+    if (match) {
+      table.set(Number(match[1]), match[2]!);
     }
-
-    throw error;
   }
+
+  return table;
+}
+
+function startTimes(): StartTimes {
+  let table: Map<number, string> | undefined;
+
+  return (pid) => {
+    table ??= readStartTimes();
+
+    return table.get(pid);
+  };
 }
 
 // Check the start time because another process can reuse the PID.
-function alive(pid: number | undefined, started: string | undefined): boolean {
-  const actual = pid === undefined ? undefined : startTime(pid);
+function alive(
+  processes: StartTimes,
+  pid: number | undefined,
+  started: string | undefined,
+): boolean {
+  const actual = pid === undefined ? undefined : processes(pid);
 
   return actual !== undefined && (started === undefined || actual === started);
 }
@@ -148,7 +165,13 @@ function justEnded(endedAt: number | undefined, now: number): boolean {
   return endedAt !== undefined && now - endedAt < RESULT_GRACE_MS;
 }
 
-function legacyPending(root: string, id: string, session: string, now: number): boolean {
+function legacyPending(
+  processes: StartTimes,
+  root: string,
+  id: string,
+  session: string,
+  now: number,
+): boolean {
   const meta = readJson(join(root, "tasks", id, "meta.json"), LegacyMeta);
 
   if (meta === undefined || meta.callback === false || meta.callbackOrigin?.sessionId !== session) {
@@ -157,8 +180,8 @@ function legacyPending(root: string, id: string, session: string, now: number): 
 
   if (meta.status === "running") {
     return meta.pid === undefined
-      ? alive(meta.spawnPid, meta.spawnPidStartTime)
-      : alive(meta.pid, meta.pidStartTime);
+      ? alive(processes, meta.spawnPid, meta.spawnPidStartTime)
+      : alive(processes, meta.pid, meta.pidStartTime);
   }
 
   const reported = meta.callbackSentAt !== undefined || meta.callbackSuppressedAt !== undefined;
@@ -167,11 +190,11 @@ function legacyPending(root: string, id: string, session: string, now: number): 
 }
 
 // A runner that died without a result leaves its task looking like it still runs.
-function durableRunning(directory: string, now: number): boolean {
+function durableRunning(processes: StartTimes, directory: string, now: number): boolean {
   const claim = readJson(join(directory, "claim.json"), Claim);
 
   if (claim !== undefined) {
-    return alive(claim.pid, claim.pidStartTime);
+    return alive(processes, claim.pid, claim.pidStartTime);
   }
 
   const launch = readJson(join(directory, "launch.json"), Launch);
@@ -179,7 +202,13 @@ function durableRunning(directory: string, now: number): boolean {
   return launch !== undefined && now - launch.createdAt < CLAIM_GRACE_MS;
 }
 
-function durablePending(root: string, file: string, session: string, now: number): boolean {
+function durablePending(
+  processes: StartTimes,
+  root: string,
+  file: string,
+  session: string,
+  now: number,
+): boolean {
   const observed = readJson(join(root, "supervisor", "observed", file), Observed);
 
   if (
@@ -194,7 +223,7 @@ function durablePending(root: string, file: string, session: string, now: number
   const result = readJson(join(directory, "result.json"), Result);
 
   if (result === undefined) {
-    return durableRunning(directory, now);
+    return durableRunning(processes, directory, now);
   }
 
   const delivered = observed.callbackDeliveredAt !== undefined || observed.outboxDelivered === true;
@@ -204,14 +233,15 @@ function durablePending(root: string, file: string, session: string, now: number
 
 function pendingTasks(session: string): number {
   const now = Date.now();
+  const processes = startTimes();
 
   let count = 0;
 
   for (const root of taskRoots()) {
     const legacy = entries(join(root, "tasks"));
     const observed = entries(join(root, "supervisor", "observed"));
-    count += legacy.filter((id) => legacyPending(root, id, session, now)).length;
-    count += observed.filter((file) => durablePending(root, file, session, now)).length;
+    count += legacy.filter((id) => legacyPending(processes, root, id, session, now)).length;
+    count += observed.filter((file) => durablePending(processes, root, file, session, now)).length;
   }
 
   return count;

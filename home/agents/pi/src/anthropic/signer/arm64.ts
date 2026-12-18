@@ -16,7 +16,16 @@ import {
   type Arm64Value,
   type Pattern,
 } from "../../lib/binary/index.ts";
-import { laneOffsets, omissionKinds, requestPath, searchLimit, unsigned } from "./constants.ts";
+import {
+  bodyMarker as expectedBody,
+  checksumPlaceholder,
+  laneOffsets,
+  modelMarker as expectedModel,
+  omissionKinds,
+  requestPath,
+  searchLimit,
+  unsigned,
+} from "./constants.ts";
 
 // MOVZ/MOVK of the seed into x1, then the hash reset and helper calls.
 const seedPattern: Pattern = [
@@ -284,9 +293,9 @@ export function extractArm64CliSigner(bytes: Buffer): CliSignerConfig {
   requireSupported(searches.length === 4, "ARM64 signer search count");
   const [path, bodyMarker, placeholder, modelMarker] = searches.map((item) => item.bytes);
   requireSupported(path?.equals(requestPath) === true, "ARM64 request path");
-  requireSupported(bodyMarker?.equals(Buffer.from('"system":[')) === true, "ARM64 body marker");
-  requireSupported(modelMarker?.equals(Buffer.from('"model":"')) === true, "ARM64 model marker");
-  requireSupported(placeholder?.equals(Buffer.from("cch=00000")) === true, "ARM64 placeholder");
+  requireSupported(bodyMarker?.equals(expectedBody) === true, "ARM64 body marker");
+  requireSupported(modelMarker?.equals(expectedModel) === true, "ARM64 model marker");
+  requireSupported(placeholder?.equals(checksumPlaceholder) === true, "ARM64 placeholder");
 
   return {
     seed: seedValue(seed),

@@ -478,8 +478,17 @@ function cwdOf(pwd: string | undefined): string {
     return "";
   }
 
+  if (!pwd.startsWith("file://")) {
+    return tildify(pwd);
+  }
+
   // OSC 7 URLs carry the host, which fileURLToPath rejects on macOS.
-  return tildify(pwd.startsWith("file://") ? decodeURIComponent(new URL(pwd).pathname) : pwd);
+  // A malformed URL shouldn't fail the whole listing.
+  try {
+    return tildify(decodeURIComponent(new URL(pwd).pathname));
+  } catch {
+    return pwd;
+  }
 }
 
 function qualified(pane: Pane): string {

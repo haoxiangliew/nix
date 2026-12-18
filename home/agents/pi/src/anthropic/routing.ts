@@ -10,7 +10,7 @@ import { billingFetch, type BillingSession } from "./billing-fetch.ts";
 
 export const BILLING_TOKEN_HEADER = "x-pi-anthropic-billing";
 
-export const BILLING_SIDE_HEADER = "x-pi-anthropic-billing-side";
+const BILLING_SIDE_HEADER = "x-pi-anthropic-billing-side";
 
 type Registry = Pick<ExtensionContext["modelRegistry"], "stream" | "streamSimple" | "complete">;
 
@@ -51,7 +51,7 @@ export function routeBillingRegistry(registry: Registry, token: string): void {
   } satisfies Registry);
 }
 
-export type BillingHandler = (upstream: FetchFunction, side: boolean) => FetchFunction;
+type BillingHandler = (upstream: FetchFunction, side: boolean) => FetchFunction;
 
 export interface Shared {
   handlers: Map<string, BillingHandler>;

@@ -14,7 +14,7 @@ import { Type, type Static } from "typebox";
 
 import { trackPlans, type PlanTracker } from "./lib/accounts/index.ts";
 import { cacheRefreshCost } from "./lib/context/index.ts";
-import { offline, tildify, loadOrReport } from "./lib/core/index.ts";
+import { offline, tildify, loadOrReport, modelKey } from "./lib/core/index.ts";
 
 const SEGMENTS = [
   "talk",
@@ -342,7 +342,7 @@ export default function (pi: ExtensionAPI) {
           const pieces: Record<Segment, () => (string | undefined)[]> = {
             talk: () => [statuses.get("talk")],
             autoMode: () => [tint("warning", statuses.get("auto-mode"))],
-            model: () => [ctx.model && theme.fg("accent", `${ctx.model.provider}/${ctx.model.id}`)],
+            model: () => [ctx.model && theme.fg("accent", modelKey(ctx.model))],
             thinking: () => [theme.fg("muted", pi.getThinkingLevel())],
             fast: () => [statuses.get("fast")],
             cvp: () => [statuses.get("cvp")],

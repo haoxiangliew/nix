@@ -113,7 +113,7 @@ function captureProfile(headers: Headers, rawBody: string): CliProfile {
   });
 }
 
-export interface MockReply {
+interface MockReply {
   readonly id: string;
   readonly model: string;
   readonly stopReason: "end_turn" | "tool_use";
@@ -239,7 +239,7 @@ export function cliArguments(
   ];
 }
 
-export interface LocalCliRun {
+interface LocalCliRun {
   readonly args: readonly string[];
   readonly env: Readonly<Record<string, string>>;
   readonly tempPrefix: string;

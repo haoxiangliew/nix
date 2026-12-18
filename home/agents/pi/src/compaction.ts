@@ -46,7 +46,7 @@ import {
   type Idle,
   type Recorded,
 } from "./lib/context/index.ts";
-import { errorMessage, loadOrReport, piSettings } from "./lib/core/index.ts";
+import { errorMessage, loadOrReport, modelKey, piSettings } from "./lib/core/index.ts";
 
 type AgentMessage = ContextWithSystemEvent["messages"][number];
 
@@ -667,7 +667,7 @@ export default function compaction(pi: ExtensionAPI) {
     );
 
     request = ctx.model && {
-      model: `${ctx.model.provider}/${ctx.model.id}`,
+      model: modelKey(ctx.model),
       leafId: ctx.sessionManager.getLeafId(),
       messages,
       thinkingLevel: pi.getThinkingLevel(),
@@ -698,7 +698,7 @@ export default function compaction(pi: ExtensionAPI) {
       !request ||
       payload === undefined ||
       sentAt === undefined ||
-      request.model !== `${model.provider}/${model.id}`
+      request.model !== modelKey(model)
     ) {
       return undefined;
     }
@@ -709,7 +709,7 @@ export default function compaction(pi: ExtensionAPI) {
   }
 
   function forkInput(ctx: ExtensionContext, model: Model<Api>): ForkInput {
-    const recorded = request?.model === `${model.provider}/${model.id}` ? request : undefined;
+    const recorded = request?.model === modelKey(model) ? request : undefined;
     const since = recorded && messagesSince(ctx.sessionManager.getBranch(), recorded.leafId);
 
     if (!recorded || !since) {

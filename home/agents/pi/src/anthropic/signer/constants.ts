@@ -2,6 +2,12 @@ export const omissionKinds = ["array", "string", "number"] as const;
 
 export const requestPath = Buffer.from("/v1/messages");
 
+export const bodyMarker = Buffer.from('"system":[');
+
+export const modelMarker = Buffer.from('"model":"');
+
+export const checksumPlaceholder = Buffer.from("cch=00000");
+
 export const searchLimit = 512;
 
 const prime1 = 0x9e3779b185ebca87n;

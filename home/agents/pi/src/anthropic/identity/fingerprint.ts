@@ -13,6 +13,7 @@ import {
   staticName,
   text,
   walk,
+  type JavaScript,
   type Match,
   type SymbolReference,
 } from "../../lib/binary/javascript/index.ts";
@@ -196,7 +197,25 @@ function count(node: AnyNode | null): number {
   return value;
 }
 
-export function readFingerprint(version: string, candidate: SymbolReference) {
+function readSalt(
+  js: JavaScript,
+  module: Program,
+  moduleVariables: ReturnType<typeof declarations>,
+  reference: AnyNode,
+): string {
+  const declaration = one(
+    moduleVariables.filter((node) => same(node.id, reference)),
+    "fingerprint salt binding",
+  );
+
+  if (!js.unchanged(module, reference)) {
+    blocked();
+  }
+
+  return text(present(declaration.init, "fingerprint salt"));
+}
+
+export function readFingerprint(js: JavaScript, version: string, candidate: SymbolReference) {
   const { module } = candidate;
   const topFunctions = functions(module);
   const hash = one(matches(topFunctions, hashPattern), "fingerprint function");
@@ -249,12 +268,7 @@ export function readFingerprint(version: string, candidate: SymbolReference) {
     blocked();
   }
 
-  const saltDeclaration = one(
-    moduleVariables.filter((node) => same(node.id, capture(hash, "salt"))),
-    "fingerprint salt binding",
-  );
-
-  const salt = text(present(saltDeclaration.init, "fingerprint salt"));
+  const salt = readSalt(js, module, moduleVariables, capture(hash, "salt"));
   const indicesNode = capture(hash, "indices");
 
   if (indicesNode.type !== "ArrayExpression") {

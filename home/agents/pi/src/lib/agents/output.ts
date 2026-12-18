@@ -2,7 +2,7 @@ import { DEFAULT_MAX_BYTES, formatSize, truncateTail } from "@earendil-works/pi-
 
 import { errorMessage } from "../core/index.ts";
 
-export interface Result {
+interface Result {
   content: { type: "text"; text: string }[];
   details: undefined;
 }
@@ -24,7 +24,7 @@ export function elapsed(ms: number): string {
     : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }
 
-export function nonBlank(output: string, limit: number): string {
+function nonBlank(output: string, limit: number): string {
   return output
     .split("\n")
     .filter((line) => !/^[\s\u2500-\u257f]*$/.test(line))

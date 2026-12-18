@@ -6,7 +6,7 @@
 import { execFileSync } from "node:child_process";
 import { basename } from "node:path";
 
-export type Multiplexer = "herdr" | "rex";
+type Multiplexer = "herdr" | "rex";
 
 function processes(): Map<number, { parent: number; name: string }> {
   // comm is last, so a path with spaces stays whole.

@@ -246,8 +246,20 @@ function offLimits(path: string, query: PermissionQuery, cwd: string): boolean {
   return outside && query.checkPermission("external_directory", absolute).state !== "allow";
 }
 
+// A short option's value can follow grouped flags (-rf/etc/x) and contain = (-f/a=b).
+function optionValues(arg: string): string[] {
+  const values = [/^-[^=]*=(.+)$/.exec(arg)?.[1]];
+
+  if (/^-[^-]/.test(arg)) {
+    for (let index = 1; index < arg.length && /[A-Za-z0-9]/.test(arg[index]!); index += 1) {
+      values.push(arg.slice(index + 1));
+    }
+  }
+
+  return values.filter((value): value is string => value !== undefined && value !== "");
+}
+
 // Review commands run without a shell or extra permissions.
-// Check every argument, including the value in --option=value.
 function refusal(
   command: string,
   argv: string[],
@@ -258,15 +270,18 @@ function refusal(
     return "the agent can't run this without asking";
   }
 
-  const paths = argv.flatMap((arg) => {
-    const value = /^-[^=]*=(.+)$/.exec(arg)?.[1];
+  // A split can't tell flags from a value, so name the argument the path came from.
+  for (const arg of argv) {
+    const blocked = [arg, ...optionValues(arg)].find((path) => offLimits(path, query, cwd));
 
-    return value === undefined ? [arg] : [arg, value];
-  });
+    if (blocked !== undefined) {
+      return blocked === arg
+        ? `${arg} is off-limits`
+        : `${arg} may reach ${blocked}, which is off-limits`;
+    }
+  }
 
-  const blocked = paths.find((path) => offLimits(path, query, cwd));
-
-  return blocked === undefined ? undefined : `${blocked} is off-limits`;
+  return undefined;
 }
 
 async function run(

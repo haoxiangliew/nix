@@ -75,7 +75,7 @@ function embeddedIdentity(modules: readonly BunModule[], version: string): Scann
 
   return {
     prefix: attribution.prefix,
-    ...readFingerprint(version, flow.caller),
+    ...readFingerprint(source, version, flow.caller),
     ...request,
     piPrompt: prompt,
   };

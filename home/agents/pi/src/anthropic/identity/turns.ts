@@ -40,7 +40,7 @@ export interface TurnFormat {
   readonly toolDurations: boolean;
 }
 
-export interface TurnContext {
+interface TurnContext {
   readonly signer: CliSignerConfig;
   readonly prefix: string;
   readonly profile: CliProfile;

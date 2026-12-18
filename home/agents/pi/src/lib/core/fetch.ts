@@ -1,6 +1,6 @@
 import type { FetchFunction } from "@earendil-works/pi-ai";
 
-export type FetchWrapper = (upstream: FetchFunction) => FetchFunction;
+type FetchWrapper = (upstream: FetchFunction) => FetchFunction;
 
 export type FetchInput = Parameters<FetchFunction>[0];
 

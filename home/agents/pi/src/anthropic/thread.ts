@@ -34,15 +34,13 @@ const Charm = Type.Object({
   cc_closed_turn_ttl_seconds: Type.Optional(Type.Union([Lifetime, Type.Null()])),
 });
 
-export type ThreadErrorCode = "thread_not_found" | "thread_unsupported_request";
+type ThreadErrorCode = "thread_not_found" | "thread_unsupported_request";
 
 export type ThreadPlan =
   | { readonly type: "none" | "create" }
   | { readonly type: "continue"; readonly state: ThreadState; readonly full: boolean };
 
-export type ThreadDecision =
-  | ThreadPlan
-  | { readonly type: "refuse"; readonly code: ThreadErrorCode };
+type ThreadDecision = ThreadPlan | { readonly type: "refuse"; readonly code: ThreadErrorCode };
 
 type PiThread = Static<typeof Thread>;
 
@@ -145,12 +143,8 @@ function errorCode(text: string): string | undefined {
 
   try {
     body = JSON.parse(text);
-  } catch (error) {
-    if (error instanceof SyntaxError) {
-      return undefined;
-    }
-
-    throw error;
+  } catch {
+    return undefined;
   }
 
   return Value.Check(ApiError, body) ? body.error.details?.error_code : undefined;
