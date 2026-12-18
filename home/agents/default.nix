@@ -309,8 +309,9 @@ in
         packages = lib.optional pkgs.stdenv.hostPlatform.isDarwin rex;
       }
       {
-        # Defer upgrades until background tasks finish. The server this starts
-        # runs task runners that need ps from /bin.
+        # The installer upgrades the running server after its tasks finish.
+        # Without a running server, the upgrade never completes and blocks startup.
+        # Task runners need ps from /bin.
         activation.upgradePiBetterServer =
           let
             agentDir = config.programs.pi-coding-agent.configDir;
@@ -322,7 +323,8 @@ in
             ];
           in
           lib.hm.dag.entryAfter [ "linkGeneration" "orderPiPackages" ] ''
-            if [[ -z ''${oldGenPath-} || ! "$oldGenPath"/home-files/${lib.escapeShellArg target} -ef ${backgroundTasks} ]]; then
+            if [[ -S ${lib.escapeShellArg agentDir}/server/pi-server.sock ]] \
+              && [[ -z ''${oldGenPath-} || ! "$oldGenPath"/home-files/${lib.escapeShellArg target} -ef ${backgroundTasks} ]]; then
               run env PI_CODING_AGENT_DIR=${lib.escapeShellArg agentDir} \
                 PATH="${tools}:$PATH:/usr/bin:/bin" \
                 ${lib.getExe pkgs.nodejs} ${installer} \
