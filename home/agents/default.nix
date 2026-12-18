@@ -396,9 +396,7 @@ in
               steer_subagent = "allow";
               rex_agents = "allow";
               rex_read = "allow";
-              get_search_content = "allow";
               ask_user_question = "allow";
-              web_enable = "allow";
               skill = "allow";
               review_report = "allow";
               review_verdict = "allow";
@@ -462,29 +460,6 @@ in
           (pkgs.formats.json { }).generate "subagents.json"
             {
               excludedExtensionPackages = [ piLocal.pi-better-background-tasks ];
-            };
-      }
-      {
-        file."${config.programs.pi-coding-agent.configDir}/web-search.json".source =
-          (pkgs.formats.json { }).generate "web-search.json"
-            {
-              provider = "openai";
-              webSearch.allowedProviders = [
-                "openai"
-                "xai"
-              ];
-              openaiSearchModel = "gpt-6.3-astra";
-              openaiUseAlphaSearch = true;
-              xaiSearchTools = [ "x_search" ];
-              xaiSearchTimeoutMs = 180000;
-              youtube.enabled = false;
-              video.enabled = false;
-              commands = lib.genAttrs [
-                "websearch"
-                "curator"
-                "search"
-                "google-account"
-              ] (lib.const { enabled = false; });
             };
       }
       (lib.mkIf (integrations ? rex) {
@@ -669,7 +644,6 @@ in
           # Codex also installs the Rex skill in ~/.agents/skills.
           skills = [ "-${config.home.homeDirectory}/.agents/skills/rex" ];
           packages = [
-            "npm:pi-web-access"
             piLocal.pi-subagents
             piLocal.pi-better-background-tasks
             piLocal.pi-permission-system
@@ -720,7 +694,7 @@ in
           "lib" = ./pi/src/lib;
           "talk.ts" = ./pi/src/talk.ts;
           "fast" = ./pi/src/fast;
-          "daybreak" = ./pi/src/daybreak;
+          "openai" = ./pi/src/openai;
           "anthropic" = ./pi/src/anthropic;
           "statusline.ts" = ./pi/src/statusline.ts;
           "skill-mention.ts" = ./pi/src/skill-mention.ts;

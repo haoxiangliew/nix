@@ -90,16 +90,6 @@ Idle refresh and idle compaction require a known, finite, positive cache lifetim
 | `summaryFork.idle.warmMinutes` | `240`    | Minutes to refresh an idle cache. `0` disables refreshes.                              |
 | `summaryFork.idle.compact`     | `true`   | Compact after refreshes stop or on resume after expiry. `false` lets the cache expire. |
 
-### `daybreak/`
-
-Sets OpenAI's Daybreak access program on `openai-codex` requests and labels Daybreak models in `/model`. It has no settings or commands.
-
-Pi looks up the request's model in the account's `openai-codex` catalog. If `daybreak_availability` is `available`, pi sets `access_programs.cyber` to the first program the model lists of `daybreak_red` and `daybreak_blue`. Otherwise it sends none. The `daybreak` status shows the program.
-
-Model names gain the program, as in `GPT-6 Sol (Daybreak Blue)`. Labels require an `openai-codex` login. Pi saves them to `~/.pi/agent/extensions/daybreak-catalog/model-catalog.json` with a hash of the ChatGPT account ID and applies them at session start. `--offline` uses only that file.
-
-If the catalog fails, pi sends no access program and retries after 30 seconds. Errors with code `cyber_policy`, `access_program_not_enabled` or `daybreak_red_strong_session_required` add a hint.
-
 ### `fast/`
 
 Run `/fast` to choose a speed. Enter applies it to this session. Ctrl+S saves the model default.
@@ -174,6 +164,30 @@ In trusted projects, pi loads `.mcp.json` files between the configured root and 
 | Key                  | Default | Meaning                                                       |
 | -------------------- | ------- | ------------------------------------------------------------- |
 | `mcpAncestors.roots` | `[]`    | Use the nearest configured ancestor of the session directory. |
+
+### `openai/`
+
+Both features need `/login openai-codex`.
+
+#### Daybreak
+
+On `openai-codex` requests, pi sets `access_programs.cyber` to `daybreak_red` or `daybreak_blue` when the account's model catalog marks the model `available`. It prefers Red. The `daybreak` status shows the program. `/model` labels models, as in `GPT-6 Sol (Daybreak Blue)`.
+
+Pi caches labels in `~/.pi/agent/extensions/daybreak-catalog/model-catalog.json`, keyed by a hash of the ChatGPT account ID. `--offline` uses only that file. If the catalog fails, pi sends no program and retries after 30 seconds. The error codes `cyber_policy`, `access_program_not_enabled` and `daybreak_red_strong_session_required` show a hint.
+
+#### Web search
+
+`web_run` is Codex's `web.run`. It calls the ChatGPT `codex/alpha/search` endpoint as the Codex CLI. Its commands are `search_query`, `image_query`, `open`, `click`, `find` and `screenshot`, which captures PDF pages. Source IDs such as `turn0search0` last for the session. Expand a call to list its sources.
+
+Each request sends the previous and current user messages and up to 1,000 tokens of assistant text between them. In `openai-codex` sessions, the session model searches and its catalog `truncation_policy` caps output. In other sessions, `webSearch.model` searches and pi caps output at 50 KB. Pi retries server and network errors 4 times and rejects redirects.
+
+| Key                           | Default           | Meaning                                                |
+| ----------------------------- | ----------------- | ------------------------------------------------------ |
+| `webSearch.model`             | `"gpt-6.3-astra"` | Search model for sessions on other providers           |
+| `webSearch.mode`              | `"cached"`        | `cached`, `indexed` or `live`                          |
+| `webSearch.userLocation`      | none              | Object with `country`, `region`, `city` and `timezone` |
+| `webSearch.searchContextSize` | none              | `low`, `medium` or `high`                              |
+| `webSearch.allowedDomains`    | none              | Domains to search. `[]` allows none                    |
 
 ### `prompt-sections.ts`
 

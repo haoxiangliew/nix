@@ -10,10 +10,9 @@ import { join } from "node:path";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 
-import { codexAccount, codexModels, type CodexModel } from "../lib/accounts/index.ts";
-import { errorMessage, offline, writePrivateFile } from "../lib/core/index.ts";
-
-export const PROVIDER = "openai-codex";
+import { codexAccount, codexModels, type CodexModel } from "../../lib/accounts/index.ts";
+import { errorMessage, offline, writePrivateFile } from "../../lib/core/index.ts";
+import { codexModel, PROVIDER } from "../codex.ts";
 
 // Highest first. Codex prefers Blue.
 const PROGRAMS = ["daybreak_red", "daybreak_blue"] as const;
@@ -147,10 +146,6 @@ function labelledProvider(base: Provider, programs: Programs): Provider {
   bases.set(provider, base);
 
   return provider;
-}
-
-function codexModel(ctx: ExtensionContext): Model<Api> | undefined {
-  return ctx.modelRegistry.getAll().find(({ provider }) => provider === PROVIDER);
 }
 
 interface DaybreakCatalog {

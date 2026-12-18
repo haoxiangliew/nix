@@ -12,6 +12,13 @@ export interface CodexModel {
   serviceTiers: ReadonlySet<string>;
   cyber: readonly string[];
   daybreakAvailability: string | undefined;
+  supportedTools: ReadonlySet<string>;
+  truncationPolicy: TruncationPolicy | undefined;
+}
+
+export interface TruncationPolicy {
+  mode: "tokens" | "bytes";
+  limit: number;
 }
 
 export type CodexModels = ReadonlyMap<string, CodexModel>;
@@ -21,6 +28,13 @@ const CatalogBody = Type.Object({
     Type.Object({
       slug: Type.String(),
       service_tiers: Type.Optional(Type.Array(Type.Object({ id: Type.String() }))),
+      experimental_supported_tools: Type.Optional(Type.Array(Type.String())),
+      truncation_policy: Type.Optional(
+        Type.Object({
+          mode: Type.Union([Type.Literal("tokens"), Type.Literal("bytes")]),
+          limit: Type.Integer({ minimum: 0 }),
+        }),
+      ),
       available_access_programs: Type.Optional(
         Type.Union([
           Type.Null(),
@@ -50,7 +64,7 @@ const CATALOG_TIMEOUT_MS = 5_000;
 
 const VERSION_TTL_MS = 60 * 60_000;
 
-interface CatalogRequest {
+export interface CodexRequest {
   account: string;
   url: string;
   headers: Headers;
@@ -74,7 +88,7 @@ interface Shared {
 declare global {
   // Pi gives each extension its own module cache. /reload keeps globals, so rename this
   // when the entry format changes.
-  var piCodexCatalogV2: Shared | undefined;
+  var piCodexCatalogV3: Shared | undefined;
 }
 
 function accountId(token: string): string {
@@ -116,25 +130,32 @@ async function download(url: string, headers: Headers, version: string): Promise
   }
 
   return new Map(
-    body.models.map(({ slug, service_tiers = [], available_access_programs: programs }) => [
-      slug,
+    body.models.map((model) => [
+      model.slug,
       {
-        serviceTiers: new Set(service_tiers.map((t) => t.id)),
-        cyber: programs?.cyber ?? [],
-        daybreakAvailability: programs?.daybreak_availability ?? undefined,
+        serviceTiers: new Set((model.service_tiers ?? []).map((t) => t.id)),
+        cyber: model.available_access_programs?.cyber ?? [],
+        daybreakAvailability: model.available_access_programs?.daybreak_availability ?? undefined,
+        supportedTools: new Set(model.experimental_supported_tools),
+        truncationPolicy: model.truncation_policy,
       },
     ]),
   );
 }
 
 // pi-ai accepts base URLs with or without /codex.
-function catalogUrl(baseUrl: string): string {
+function codexUrl(baseUrl: string, path: string): string {
   const base = baseUrl.replace(/\/+$/, "").replace(/\/codex\/responses$/, "/codex");
 
-  return `${base.endsWith("/codex") ? base : `${base}/codex`}/models`;
+  return `${base.endsWith("/codex") ? base : `${base}/codex`}/${path}`;
 }
 
-async function catalogRequest(ctx: ExtensionContext, model: Model<Api>): Promise<CatalogRequest> {
+// path is relative to /codex, such as "models".
+export async function codexRequest(
+  ctx: ExtensionContext,
+  model: Model<Api>,
+  path: string,
+): Promise<CodexRequest> {
   const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
 
   if (!auth.ok) {
@@ -158,7 +179,7 @@ async function catalogRequest(ctx: ExtensionContext, model: Model<Api>): Promise
   headers.set("chatgpt-account-id", account);
   headers.set("originator", "pi");
 
-  return { account, url: catalogUrl(auth.baseUrl ?? model.baseUrl), headers };
+  return { account, url: codexUrl(auth.baseUrl ?? model.baseUrl, path), headers };
 }
 
 // The catalog requires client_version.
@@ -180,7 +201,16 @@ function codexVersion(shared: Shared): Promise<string> {
   return version.value;
 }
 
-function start(shared: Shared, { url, headers }: CatalogRequest): CatalogEntry {
+function sharedCatalog(): Shared {
+  return (globalThis.piCodexCatalogV3 ??= { entries: new Map() });
+}
+
+// The latest Codex CLI release.
+export function codexClientVersion(): Promise<string> {
+  return codexVersion(sharedCatalog());
+}
+
+function start(shared: Shared, { url, headers }: CodexRequest): CatalogEntry {
   const models = (async () => download(url, headers, await codexVersion(shared)))();
 
   const startedAt = Date.now();
@@ -220,7 +250,7 @@ function current(entry: CatalogEntry): Promise<CodexModels> {
   );
 }
 
-function refresh(shared: Shared, request: CatalogRequest, entry: CatalogEntry): void {
+function refresh(shared: Shared, request: CodexRequest, entry: CatalogEntry): void {
   const next = start(shared, request);
 
   entry.pending = next;
@@ -235,12 +265,12 @@ function refresh(shared: Shared, request: CatalogRequest, entry: CatalogEntry): 
 }
 
 export async function codexAccount(ctx: ExtensionContext, model: Model<Api>): Promise<string> {
-  return (await catalogRequest(ctx, model)).account;
+  return (await codexRequest(ctx, model, "models")).account;
 }
 
 export async function codexModels(ctx: ExtensionContext, model: Model<Api>): Promise<CodexModels> {
-  const shared = (globalThis.piCodexCatalogV2 ??= { entries: new Map() });
-  const request = await catalogRequest(ctx, model);
+  const shared = sharedCatalog();
+  const request = await codexRequest(ctx, model, "models");
   const entry = shared.entries.get(request.account);
   const age = entry === undefined ? Infinity : Date.now() - entry.startedAt;
 

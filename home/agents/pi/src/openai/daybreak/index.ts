@@ -3,8 +3,9 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 
-import { errorMessage } from "../lib/core/index.ts";
-import { daybreakCatalog, LABELS, programFor, PROVIDER, type Program } from "./catalog.ts";
+import { errorMessage } from "../../lib/core/index.ts";
+import { PROVIDER } from "../codex.ts";
+import { daybreakCatalog, LABELS, programFor, type Program } from "./catalog.ts";
 
 const STATUS = "daybreak";
 
@@ -63,7 +64,7 @@ function errorCode(request: Request, message: string | undefined): ErrorCode | u
   return ERROR_CODES.find((code) => message?.includes(code) === true);
 }
 
-export default function (pi: ExtensionAPI) {
+export function daybreak(pi: ExtensionAPI): void {
   const catalog = daybreakCatalog(pi);
   let request: Request | undefined;
   let failing = false;
