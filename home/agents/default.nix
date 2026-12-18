@@ -474,6 +474,7 @@ in
                 "xai"
               ];
               openaiSearchModel = "gpt-6.3-astra";
+              openaiUseAlphaSearch = true;
               xaiSearchTools = [ "x_search" ];
               xaiSearchTimeoutMs = 180000;
               youtube.enabled = false;
