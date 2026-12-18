@@ -23,6 +23,7 @@ const SEGMENTS = [
   "thinking",
   "fast",
   "cvp",
+  "daybreak",
   "cwd",
   "context",
   "cost",
@@ -40,7 +41,7 @@ const Config = Type.Object(
 type Segment = (typeof SEGMENTS)[number];
 
 // Omitting a segment must also hide its status on the second line.
-const SEGMENT_STATUSES = new Set(["talk", "auto-mode", "fast", "cvp"]);
+const SEGMENT_STATUSES = new Set(["talk", "auto-mode", "fast", "cvp", "daybreak"]);
 
 type Config = Static<typeof Config>;
 
@@ -345,6 +346,7 @@ export default function (pi: ExtensionAPI) {
             thinking: () => [theme.fg("muted", pi.getThinkingLevel())],
             fast: () => [statuses.get("fast")],
             cvp: () => [statuses.get("cvp")],
+            daybreak: () => [statuses.get("daybreak")],
             tokens: () => [tint("muted", formatTotals(totals()))],
             cwd: () => {
               const branch = footerData.getGitBranch();

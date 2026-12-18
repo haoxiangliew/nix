@@ -17,7 +17,7 @@ import {
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 
-import { chatgptClaim } from "../lib/accounts/index.ts";
+import { codexModels, type CodexModel, type CodexModels } from "../lib/accounts/index.ts";
 import { expiringCacheTtlMs, forkReplays } from "../lib/context/index.ts";
 import { errorMessage, loadOrReport, loadSettings, saveSetting } from "../lib/core/index.ts";
 import { speedSwitch, type SpeedSwitch } from "./speed-switch.ts";
@@ -75,28 +75,7 @@ const ResponseDone = Type.Object({
 // "anthropic" is Anthropic's fast mode. The others are OpenAI service tiers.
 type Tier = "anthropic" | "priority" | "ultrafast";
 
-type Tiers = ReadonlyMap<string, ReadonlySet<string>>;
-
-type Catalog = (ctx: ExtensionContext, model: Model<Api>) => Promise<Tiers>;
-
-const CodexModels = Type.Object({
-  models: Type.Array(
-    Type.Object({
-      slug: Type.String(),
-      service_tiers: Type.Optional(Type.Array(Type.Object({ id: Type.String() }))),
-    }),
-  ),
-});
-
-const CODEX_RELEASE_URL = "https://registry.npmjs.org/@openai/codex/latest";
-
-const NpmRelease = Type.Object({ version: Type.String({ minLength: 1 }) });
-
-const CATALOG_TTL_MS = 5 * 60_000;
-
-const CATALOG_RETRY_MS = 30_000;
-
-const CATALOG_TIMEOUT_MS = 5_000;
+type Catalog = (ctx: ExtensionContext, model: Model<Api>) => Promise<CodexModels>;
 
 const PRIORITY_COST_MULTIPLIER = 2;
 const GPT_5_5_PRIORITY_COST_MULTIPLIER = 2.5;
@@ -150,153 +129,6 @@ function saveSpeed(model: Model<Api>, speed: Speed): void {
   saveSetting("fastMode", speeds);
 }
 
-const AccountId = Type.Object({ chatgpt_account_id: Type.String({ minLength: 1 }) });
-
-function accountId(token: string): string {
-  return chatgptClaim(token, AccountId, "ChatGPT account ID").chatgpt_account_id;
-}
-
-async function latestCodexVersion(): Promise<string> {
-  const response = await fetch(CODEX_RELEASE_URL, {
-    signal: AbortSignal.timeout(CATALOG_TIMEOUT_MS),
-  });
-
-  if (!response.ok) {
-    throw new Error(`npm returned HTTP ${response.status} for the latest Codex release`);
-  }
-
-  const body: unknown = await response.json();
-
-  if (!Value.Check(NpmRelease, body)) {
-    throw new Error("npm returned an unexpected format for the latest Codex release");
-  }
-
-  return body.version;
-}
-
-async function downloadTiers(
-  url: string,
-  headers: Headers,
-  version: string,
-): Promise<Map<string, Set<string>>> {
-  const response = await fetch(`${url}?client_version=${encodeURIComponent(version)}`, {
-    headers,
-    signal: AbortSignal.timeout(CATALOG_TIMEOUT_MS),
-  });
-
-  if (!response.ok) {
-    throw new Error(`The openai-codex model catalog returned HTTP ${response.status}`);
-  }
-
-  const body: unknown = await response.json();
-
-  if (!Value.Check(CodexModels, body)) {
-    throw new Error("The openai-codex model catalog has an unexpected format");
-  }
-
-  return new Map(
-    body.models.map(({ slug, service_tiers = [] }) => [
-      slug,
-      new Set(service_tiers.map((t) => t.id)),
-    ]),
-  );
-}
-
-// pi-ai accepts base URLs with or without /codex.
-function catalogUrl(baseUrl: string): string {
-  const base = baseUrl.replace(/\/+$/, "").replace(/\/codex\/responses$/, "/codex");
-
-  return `${base.endsWith("/codex") ? base : `${base}/codex`}/models`;
-}
-
-interface CatalogRequest {
-  account: string;
-  url: string;
-  headers: Headers;
-}
-
-async function catalogRequest(ctx: ExtensionContext, model: Model<Api>): Promise<CatalogRequest> {
-  const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
-
-  if (!auth.ok) {
-    throw new Error(auth.error);
-  }
-
-  if (auth.apiKey === undefined) {
-    throw new Error("openai-codex has no login");
-  }
-
-  const account = accountId(auth.apiKey);
-  const headers = new Headers();
-
-  for (const [name, value] of Object.entries(auth.headers ?? {})) {
-    if (value !== null) {
-      headers.set(name, value);
-    }
-  }
-
-  headers.set("Authorization", `Bearer ${auth.apiKey}`);
-  headers.set("chatgpt-account-id", account);
-  headers.set("originator", "pi");
-
-  return { account, url: catalogUrl(auth.baseUrl ?? model.baseUrl), headers };
-}
-
-interface CatalogEntry {
-  startedAt: number;
-  failed: boolean;
-  refreshing: boolean;
-  tiers: Promise<Tiers>;
-}
-
-// Use the last catalog during refresh. Cache failures until the retry period ends.
-// Codex requires client_version on catalog requests.
-function codexCatalog(): Catalog {
-  const entries = new Map<string, CatalogEntry>();
-  let version: string | undefined;
-
-  function start({ url, headers }: CatalogRequest): CatalogEntry {
-    const tiers = (async () => {
-      version ??= await latestCodexVersion();
-
-      return downloadTiers(url, headers, version);
-    })();
-
-    const entry: CatalogEntry = { startedAt: Date.now(), failed: false, refreshing: false, tiers };
-
-    // Callers get the error from tiers. This only marks the entry.
-    tiers.catch(() => {
-      entry.failed = true;
-    });
-
-    return entry;
-  }
-
-  return async (ctx, model) => {
-    const request = await catalogRequest(ctx, model);
-    const entry = entries.get(request.account);
-    const age = entry === undefined ? Infinity : Date.now() - entry.startedAt;
-
-    if (entry === undefined || (entry.failed && age > CATALOG_RETRY_MS)) {
-      const fresh = start(request);
-
-      entries.set(request.account, fresh);
-
-      return fresh.tiers;
-    }
-
-    if (!entry.failed && !entry.refreshing && age > CATALOG_TTL_MS) {
-      const next = start(request);
-      const replace = () => entries.set(request.account, next);
-
-      entry.refreshing = true;
-      void next.tiers.then(replace, replace);
-    }
-
-    return entry.tiers;
-  };
-}
-
 async function tierFor(
   ctx: ExtensionContext,
   catalog: Catalog,
@@ -323,10 +155,12 @@ async function tierFor(
     return undefined;
   }
 
-  return codexTier((await catalog(ctx, model)).get(model.id) ?? new Set(), speed);
+  return codexTier((await catalog(ctx, model)).get(model.id), speed);
 }
 
-function codexTier(tiers: ReadonlySet<string>, speed: Speed): Tier | undefined {
+function codexTier(entry: CodexModel | undefined, speed: Speed): Tier | undefined {
+  const tiers = entry?.serviceTiers ?? new Set();
+
   if (speed === "ultrafast" && tiers.has("ultrafast")) {
     return "ultrafast";
   }
@@ -720,7 +554,7 @@ export default function (pi: ExtensionAPI) {
   const sessionSpeeds = new Map<string, Speed>();
   // Ignore stale status updates after a slow catalog lookup.
   let updates = 0;
-  const catalog = codexCatalog();
+  const catalog: Catalog = codexModels;
   let cached: { model: string; tier: Tier | undefined } | undefined;
 
   function speedOf(model: Model<Api> | undefined): Speed {

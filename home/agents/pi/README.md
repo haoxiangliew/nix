@@ -90,6 +90,14 @@ Idle refresh and idle compaction require a known, finite, positive cache lifetim
 | `summaryFork.idle.warmMinutes` | `240`    | Minutes to refresh an idle cache. `0` disables refreshes.                              |
 | `summaryFork.idle.compact`     | `true`   | Compact after refreshes stop or on resume after expiry. `false` lets the cache expire. |
 
+### `daybreak.ts`
+
+Sets OpenAI's Daybreak access program on `openai-codex` requests. No settings or commands.
+
+Pi looks up the request's model in the account's `openai-codex` catalog. If `daybreak_availability` is `available`, pi sets `access_programs.cyber` to the first listed program of `daybreak_red` and `daybreak_blue`. Otherwise it sends no access program. The `daybreak` status shows the program.
+
+If the catalog fails, pi sends no access program and retries after 30 seconds. `cyber_policy`, `access_program_not_enabled` and `daybreak_red_strong_session_required` errors add a hint.
+
 ### `fast/`
 
 Run `/fast` to choose a speed. Enter applies it to this session. Ctrl+S saves the model default.
@@ -177,14 +185,14 @@ Use `$name` anywhere in a prompt to load a skill. `/skill:name` works only at th
 
 The first footer line shows the selected segments. The second shows other extension statuses. Invalid settings restore pi's default footer.
 
-- Omit `talk`, `autoMode` or `fast` to hide its status. `cvp` shows the Anthropic catalog badge.
+- Omit `talk`, `autoMode` or `fast` to hide its status. `cvp` shows the Anthropic catalog badge. `daybreak` shows the Daybreak program.
 - `tokens` counts input `↑` and output `↓` since your last message. `~` marks estimated output.
 - `cost` shows session cost and plan. Pi reads the Codex plan from its login token and the Claude CLI plan from `claude auth status`. Unknown plans keep their original names.
 - After `/login`, select a model to refresh the plan. `(sub)` means the plan is pending or unavailable. Offline mode skips the lookup. Errors show a warning.
 
-| Key                   | Default                  | Meaning                                                                                                                                |
-| --------------------- | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `statusline.segments` | all, in the order listed | Segments to show, in order. Any of `talk`, `autoMode`, `model`, `thinking`, `fast`, `cvp`, `cwd`, `context`, `cost`, `tokens`, `speed` |
+| Key                   | Default                  | Meaning                                                                                                                                            |
+| --------------------- | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `statusline.segments` | all, in the order listed | Segments to show, in order. Any of `talk`, `autoMode`, `model`, `thinking`, `fast`, `cvp`, `daybreak`, `cwd`, `context`, `cost`, `tokens`, `speed` |
 
 ### `review/`
 
