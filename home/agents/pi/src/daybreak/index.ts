@@ -71,7 +71,7 @@ export default function (pi: ExtensionAPI) {
 
   function show(ctx: ExtensionContext, program: Program | undefined): void {
     failing = false;
-    ctx.ui.setStatus(STATUS, program && ctx.ui.theme.fg("accent", LABELS[program]));
+    ctx.ui.setStatus(STATUS, program && ctx.ui.theme.fg("muted", LABELS[program]));
   }
 
   function fail(ctx: ExtensionContext, cause: unknown, notify: boolean): void {
