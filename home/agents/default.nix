@@ -720,7 +720,7 @@ in
           "lib" = ./pi/src/lib;
           "talk.ts" = ./pi/src/talk.ts;
           "fast" = ./pi/src/fast;
-          "daybreak.ts" = ./pi/src/daybreak.ts;
+          "daybreak" = ./pi/src/daybreak;
           "anthropic" = ./pi/src/anthropic;
           "statusline.ts" = ./pi/src/statusline.ts;
           "skill-mention.ts" = ./pi/src/skill-mention.ts;

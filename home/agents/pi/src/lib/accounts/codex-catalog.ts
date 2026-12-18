@@ -186,6 +186,10 @@ function start(shared: Shared, { url, headers }: CatalogRequest): CatalogEntry {
   return entry;
 }
 
+export async function codexAccount(ctx: ExtensionContext, model: Model<Api>): Promise<string> {
+  return (await catalogRequest(ctx, model)).account;
+}
+
 export async function codexModels(ctx: ExtensionContext, model: Model<Api>): Promise<CodexModels> {
   const shared = (globalThis.piCodexCatalog ??= { entries: new Map() });
   const request = await catalogRequest(ctx, model);

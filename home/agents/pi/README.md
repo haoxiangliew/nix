@@ -90,13 +90,15 @@ Idle refresh and idle compaction require a known, finite, positive cache lifetim
 | `summaryFork.idle.warmMinutes` | `240`    | Minutes to refresh an idle cache. `0` disables refreshes.                              |
 | `summaryFork.idle.compact`     | `true`   | Compact after refreshes stop or on resume after expiry. `false` lets the cache expire. |
 
-### `daybreak.ts`
+### `daybreak/`
 
-Sets OpenAI's Daybreak access program on `openai-codex` requests. No settings or commands.
+Sets OpenAI's Daybreak access program on `openai-codex` requests and labels Daybreak models in `/model`. It has no settings or commands.
 
-Pi looks up the request's model in the account's `openai-codex` catalog. If `daybreak_availability` is `available`, pi sets `access_programs.cyber` to the first listed program of `daybreak_red` and `daybreak_blue`. Otherwise it sends no access program. The `daybreak` status shows the program.
+Pi looks up the request's model in the account's `openai-codex` catalog. If `daybreak_availability` is `available`, pi sets `access_programs.cyber` to the first program the model lists of `daybreak_red` and `daybreak_blue`. Otherwise it sends none. The `daybreak` status shows the program.
 
-If the catalog fails, pi sends no access program and retries after 30 seconds. `cyber_policy`, `access_program_not_enabled` and `daybreak_red_strong_session_required` errors add a hint.
+Model names gain the program, as in `GPT-6 Sol (Daybreak Blue)`. Labels require an `openai-codex` login. Pi saves them to `~/.pi/agent/extensions/daybreak-catalog/model-catalog.json` with a hash of the ChatGPT account ID and applies them at session start. `--offline` uses only that file.
+
+If the catalog fails, pi sends no access program and retries after 30 seconds. Errors with code `cyber_policy`, `access_program_not_enabled` or `daybreak_red_strong_session_required` add a hint.
 
 ### `fast/`
 

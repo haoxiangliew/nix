@@ -3,22 +3,10 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 
-import { codexModels, type CodexModel } from "./lib/accounts/index.ts";
-import { errorMessage } from "./lib/core/index.ts";
-
-const PROVIDER = "openai-codex";
+import { errorMessage } from "../lib/core/index.ts";
+import { daybreakCatalog, LABELS, programFor, PROVIDER, type Program } from "./catalog.ts";
 
 const STATUS = "daybreak";
-
-// Highest first. Codex prefers Blue.
-const PROGRAMS = ["daybreak_red", "daybreak_blue"] as const;
-
-type Program = (typeof PROGRAMS)[number];
-
-const LABELS: Record<Program, string> = {
-  daybreak_red: "Daybreak Red",
-  daybreak_blue: "Daybreak Blue",
-};
 
 const Payload = Type.Object({ model: Type.String() });
 
@@ -58,14 +46,6 @@ function isErrorCode(code: string): code is ErrorCode {
 
 const ERROR_CODES = Object.keys(GUIDANCE).filter(isErrorCode);
 
-function daybreakProgram(entry: CodexModel | undefined): Program | undefined {
-  if (entry?.daybreakAvailability !== "available") {
-    return undefined;
-  }
-
-  return PROGRAMS.find((program) => entry.cyber.includes(program));
-}
-
 function streamErrorCode(error: StreamError): string {
   if ("response" in error) {
     return error.response.error.code;
@@ -84,6 +64,7 @@ function errorCode(request: Request, message: string | undefined): ErrorCode | u
 }
 
 export default function (pi: ExtensionAPI) {
+  const catalog = daybreakCatalog(pi);
   let request: Request | undefined;
   let failing = false;
   let updates = 0;
@@ -117,7 +98,7 @@ export default function (pi: ExtensionAPI) {
     }
 
     try {
-      const program = daybreakProgram((await codexModels(ctx, model)).get(model.id));
+      const program = await programFor(ctx, model, model.id);
 
       if (update === updates) {
         show(ctx, program);
@@ -130,7 +111,7 @@ export default function (pi: ExtensionAPI) {
   }
 
   function refreshLater(ctx: ExtensionContext): void {
-    void refresh(ctx).catch(() => {
+    void Promise.all([catalog.refresh(ctx), refresh(ctx)]).catch(() => {
       // The session ended.
     });
   }
@@ -148,7 +129,7 @@ export default function (pi: ExtensionAPI) {
     let program: Program | undefined;
 
     try {
-      program = daybreakProgram((await codexModels(ctx, model)).get(payload.model));
+      program = await programFor(ctx, model, payload.model);
     } catch (cause) {
       fail(ctx, cause, true);
 
