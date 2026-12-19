@@ -84,11 +84,38 @@ let
   lockDependencies =
     name: builtins.attrNames ((builtins.elemAt bunLock.packages.${name} 2).dependencies or { });
 
+  # Linux hosts use glibc.
+  hostPlatform = pkgs.stdenv.hostPlatform;
+
+  lockSupported =
+    name:
+    let
+      meta = builtins.elemAt bunLock.packages.${name} 2;
+      allows =
+        field: value:
+        let
+          allowed = meta.${field} or null;
+        in
+        allowed == null
+        || (if builtins.isList allowed then lib.elem value allowed else allowed == value);
+    in
+    allows "os" (if hostPlatform.isDarwin then "darwin" else "linux")
+    && allows "cpu" (if hostPlatform.isAarch64 then "arm64" else "x64")
+    && allows "libc" "glibc";
+
+  lockOptionalDependencies =
+    name:
+    lib.filter lockSupported (
+      builtins.attrNames ((builtins.elemAt bunLock.packages.${name} 2).optionalDependencies or { })
+    );
+
   nodeModules =
     {
       packages,
       overrides ? { },
       shallow ? [ ],
+      # Packages whose optionalDependencies for this host to include.
+      optional ? [ ],
     }:
     let
       closure = builtins.genericClosure {
@@ -101,7 +128,10 @@ let
               throw "${key} needs its own version of ${dependency}, which a flat node_modules can't hold"
             else
               { key = dependency; }
-          ) (if lib.elem key shallow then [ ] else lockDependencies key);
+          ) (
+            (if lib.elem key shallow then [ ] else lockDependencies key)
+            ++ lib.optionals (lib.elem key optional) (lockOptionalDependencies key)
+          );
       };
     in
     pkgs.linkFarm "node_modules" (
@@ -713,6 +743,8 @@ in
               "@gotgenes/pi-permission-system"
               "@gotgenes/pi-subagents"
             ];
+            # anthropic/ runs the SDK's native claude binary.
+            optional = [ "@anthropic-ai/claude-agent-sdk" ];
           };
         };
         integrations = removeAttrs integrations [ "rex" ];

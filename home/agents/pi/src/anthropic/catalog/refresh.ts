@@ -63,7 +63,7 @@ function sharedRefresh(scope: string, load: () => Promise<Catalog>): Promise<Cat
   return refresh.result;
 }
 
-async function oauthToken(registry: Registry, model: Model<Api>): Promise<string> {
+export async function oauthToken(registry: Registry, model: Model<Api>): Promise<string> {
   const auth = await registry.getApiKeyAndHeaders(model);
 
   if (!auth.ok) {
@@ -90,7 +90,7 @@ async function download(
   const token = await oauthToken(registry, model);
   const headers = new Headers({ authorization: `Bearer ${token}` });
 
-  await assertAccount(fetch, headers, identity, undefined);
+  await assertAccount(headers, identity, undefined);
 
   const catalog = await fetchCatalog(identity, token, previous);
 

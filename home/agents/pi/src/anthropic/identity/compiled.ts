@@ -1,4 +1,3 @@
-import { one } from "../../lib/binary/javascript/query.ts";
 import { attributionFields } from "./attribution-fields.ts";
 import {
   probeAttribution,
@@ -53,6 +52,16 @@ interface TextRange {
 
 function blocked(detail: string): never {
   throw new Error(`Claude CLI compiled identity ${detail}. Request blocked.`);
+}
+
+function one<T>(values: readonly T[], description: string): T {
+  const value = values[0];
+
+  if (values.length !== 1 || value === undefined) {
+    throw new Error(`Claude CLI ${description} changed or is ambiguous. Request blocked.`);
+  }
+
+  return value;
 }
 
 function sectionRange(image: Buffer, index: number): Buffer {
@@ -326,12 +335,17 @@ function fingerprintSuffix(attribution: string, prefix: string, version: string)
   return suffix;
 }
 
-async function observe(launcher: string, model: string, text: string): Promise<string> {
+async function observe(
+  executable: string,
+  model: string,
+  text: string,
+  env: Readonly<Record<string, string>>,
+): Promise<string> {
   let first: Promise<string> | undefined;
 
   await runLocalCli({
-    args: cliArguments(launcher, model, text, []),
-    env: {},
+    args: cliArguments(executable, model, text, []),
+    env,
     tempPrefix: "claude-compiled-",
     timeoutMs: 20_000,
     timeoutMessage: "Claude CLI compiled identity probe timed out. Request blocked.",
@@ -360,10 +374,11 @@ async function observe(launcher: string, model: string, text: string): Promise<s
 }
 
 export async function readCompiledIdentity(
-  launcher: string,
+  executable: string,
   version: string,
   model: string,
   program: Buffer,
+  env: Readonly<Record<string, string>>,
 ): Promise<ScannedIdentity> {
   const image = compiledImage(program);
   const strings = imageStrings(image);
@@ -372,7 +387,7 @@ export async function readCompiledIdentity(
   let prefix: string | undefined;
 
   for (const prompt of fingerprintProbes) {
-    const serialized = await observe(launcher, model, prompt);
+    const serialized = await observe(executable, model, prompt, env);
     const attribution = probeAttribution(serialized, prompt);
     prefix ??= prefixFromAttribution(attribution);
     observations.push({ prompt, suffix: fingerprintSuffix(attribution, prefix, version) });

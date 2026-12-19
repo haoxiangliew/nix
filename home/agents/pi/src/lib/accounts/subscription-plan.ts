@@ -1,12 +1,9 @@
-// Anthropic reports the CLI account's plan, which may differ from pi's.
-
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 import { Type } from "typebox";
-import { Value } from "typebox/value";
 
 import { errorMessage } from "../core/index.ts";
-import { readClaudeAuthStatus } from "./claude-auth.ts";
+import { readClaudeProfile } from "./claude-profile.ts";
 import { chatgptClaim } from "./openai-token.ts";
 
 const CHATGPT_PLANS = new Map([
@@ -33,8 +30,6 @@ function chatgptPlanLabel(plan: string): string {
 
 const ChatgptPlan = Type.Object({ chatgpt_plan_type: Type.String({ minLength: 1 }) });
 
-const MaxTier = Type.Object({ planTier: Type.String() });
-
 // Max 20x kept its tier name after the rename to Ultra.
 const CLAUDE_MAX_TIERS = new Map([
   ["max_5x", "max"],
@@ -52,35 +47,29 @@ async function readChatgptPlan(ctx: ExtensionContext): Promise<string> {
   return chatgptPlanLabel(chatgptClaim(token, ChatgptPlan, "ChatGPT plan").chatgpt_plan_type);
 }
 
-async function readClaudePlan(): Promise<string | undefined> {
-  const status = await readClaudeAuthStatus("claude");
-  const { loggedIn, authMethod, subscriptionType } = status;
+async function readClaudePlan(ctx: ExtensionContext): Promise<string | undefined> {
+  const token = (await ctx.modelRegistry.getProviderAuth("anthropic"))?.auth.apiKey;
 
-  if (!loggedIn) {
+  // API keys have no plan.
+  if (token?.startsWith("sk-ant-oat") !== true) {
     return undefined;
   }
 
-  if (!authMethod) {
-    throw new Error("claude auth status names no login method");
-  }
+  const { subscriptionType, organizationType, planTier } = await readClaudeProfile(token);
 
-  if (authMethod !== "claude.ai") {
-    return undefined;
-  }
-
-  if (!subscriptionType) {
-    throw new Error("claude auth status names no plan for the claude.ai login");
+  if (subscriptionType === undefined) {
+    return organizationType ?? undefined;
   }
 
   if (subscriptionType !== "max") {
     return subscriptionType;
   }
 
-  if (!Value.Check(MaxTier, status)) {
-    throw new Error("claude auth status names no tier for the Max plan");
+  if (planTier === undefined) {
+    throw new Error("the Claude OAuth profile names no tier for the Max plan");
   }
 
-  return CLAUDE_MAX_TIERS.get(status.planTier) ?? "max";
+  return CLAUDE_MAX_TIERS.get(planTier) ?? "max";
 }
 
 type PlanReader = (ctx: ExtensionContext) => Promise<string | undefined>;

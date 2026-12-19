@@ -1,10 +1,14 @@
 import { createHash } from "node:crypto";
-import { readFileSync, realpathSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { Type, type StaticDecode } from "typebox";
 import { Value } from "typebox/value";
 
-import { readClaudeAuthStatus, type ClaudeAuthStatus } from "../../lib/accounts/index.ts";
+import {
+  CLAUDE_PROFILE_URL,
+  readClaudeProfile,
+  type ClaudeProfile,
+} from "../../lib/accounts/index.ts";
 import {
   writePrivateFile,
   awaitAbort,
@@ -16,7 +20,8 @@ import { isUuid } from "../fields.ts";
 import { billingFilePath, fileStamp } from "../files.ts";
 import { validateCliChecksum } from "../signer/index.ts";
 import { attributionFields } from "./attribution-fields.ts";
-import { readProbeFlags, type ProbeFlags } from "./flags.ts";
+import { needsSavedFeatures, readProbeFlags } from "./flags.ts";
+import { claudeHome, type ClaudeHome } from "./home.ts";
 import { discoverCliProfile, type CliProfile } from "./profile.ts";
 import { discoverTurnProfile } from "./turn-profile.ts";
 import { readTurnFormat, type TurnFormat } from "./turns.ts";
@@ -29,11 +34,8 @@ const Bytes = Type.Codec(Type.String())
   .Decode((text): Buffer => Buffer.from(text, "base64"))
   .Encode((bytes) => bytes.toString("base64"));
 
-const LauncherStamp = Type.Object({ path: Text, target: Text, stamp: Text });
-
 // Never persist account, device or session IDs.
 const Source = Type.Object({
-  launchers: Type.Array(LauncherStamp),
   executable: Text,
   executableStamp: Text,
   version: Text,
@@ -69,8 +71,6 @@ const Source = Type.Object({
   origin: Text,
 });
 
-export type LauncherStamp = StaticDecode<typeof LauncherStamp>;
-
 export type SourceIdentity = StaticDecode<typeof Source>;
 
 export interface ClaudeIdentity extends SourceIdentity {
@@ -81,33 +81,33 @@ export interface ClaudeIdentity extends SourceIdentity {
   readTurns: (signal?: AbortSignal) => Promise<TurnFormat>;
 }
 
-const BillingStatus = Type.Object({
-  loggedIn: Type.Literal(true),
-  authMethod: Type.Literal("claude.ai"),
-  apiProvider: Type.Literal("firstParty"),
-  subscriptionType: Type.String({ minLength: 1 }),
-  email: Type.String({ minLength: 1 }),
-  orgId: Type.String({ minLength: 1 }),
-});
+type BillingAccount = ClaudeProfile & { readonly subscriptionType: string };
 
-async function readSubscription(launcher: string) {
-  let status: ClaudeAuthStatus;
+async function readAccount(token: string, signal?: AbortSignal): Promise<BillingAccount> {
+  let account: ClaudeProfile;
 
   try {
-    status = await readClaudeAuthStatus(launcher);
+    account = await readClaudeProfile(token, signal);
   } catch (cause) {
-    throw new Error(`${errorMessage(cause).trimEnd()}. Request blocked.`, { cause });
+    signal?.throwIfAborted();
+
+    throw new Error(
+      `Pi couldn't read its Claude OAuth plan: ${errorMessage(cause)}. Request blocked.`,
+      {
+        cause,
+      },
+    );
   }
 
-  if (!Value.Check(BillingStatus, status)) {
-    throw new Error("Claude CLI OAuth plan is unavailable. Request blocked.");
+  const { subscriptionType } = account;
+
+  if (subscriptionType === undefined) {
+    throw new Error(
+      `Pi's Claude OAuth account has an unknown plan (${account.organizationType ?? "none"}). Request blocked.`,
+    );
   }
 
-  return {
-    subscriptionType: status.subscriptionType,
-    organizationId: status.orgId,
-    accountKey: createHash("sha256").update(status.email).digest("hex"),
-  };
+  return { ...account, subscriptionType };
 }
 
 const ProbeBody = Type.Object({
@@ -174,18 +174,12 @@ function scanHash(): string {
     "./identity.ts",
     "./scan.ts",
     "./attribution-fields.ts",
-    "./fingerprint.ts",
-    "./attribution.ts",
-    "./request-identity.ts",
     "./compiled.ts",
     "../files.ts",
     "../signer/index.ts",
     "../signer/constants.ts",
     "../signer/arm64.ts",
     "../signer/x64.ts",
-    "../../lib/binary/javascript/index.ts",
-    "../../lib/binary/javascript/query.ts",
-    "../../lib/binary/javascript/parser.ts",
     "../../lib/binary/bun-modules.ts",
     "../../lib/binary/segments.ts",
     "../../lib/binary/macho.ts",
@@ -196,7 +190,6 @@ function scanHash(): string {
     hash.update(readFileSync(new URL(file, import.meta.url)));
   }
 
-  hash.update(readFileSync(new URL(import.meta.resolve("acorn"))));
   const decoder = new URL(import.meta.resolve("iced-x86"));
   hash.update(readFileSync(decoder));
   hash.update(readFileSync(new URL("./iced_x86_bg.wasm", decoder)));
@@ -204,7 +197,7 @@ function scanHash(): string {
   return hash.digest("hex");
 }
 
-function readSavedSource(launcher: string, version: string): SourceIdentity | undefined {
+function readSavedSource(executable: string, version: string): SourceIdentity | undefined {
   try {
     const { code, source } = Value.Decode(
       SavedSource,
@@ -216,7 +209,7 @@ function readSavedSource(launcher: string, version: string): SourceIdentity | un
     if (
       code !== scanHash() ||
       source.version !== version ||
-      source.launchers[0]?.path !== resolve(launcher)
+      source.executable !== resolve(executable)
     ) {
       return undefined;
     }
@@ -239,8 +232,6 @@ function saveSource(source: SourceIdentity): void {
     );
   }
 }
-
-const subscriptions = new Map<string, ReturnType<typeof readSubscription>>();
 
 const profiles = new Map<string, Promise<CliProfile>>();
 
@@ -300,55 +291,98 @@ function verifyTraceFields(identity: SourceIdentity, profile: CliProfile): void 
 }
 
 async function captureProfile(
-  launcher: string,
+  executable: string,
   model: string,
   source: SourceIdentity,
-  flags: ProbeFlags,
+  account: ClaudeProfile,
+  env: Readonly<Record<string, string>>,
 ): Promise<CliProfile> {
-  const captured = await discoverCliProfile(launcher, model, flags.env);
+  const captured = await discoverCliProfile(executable, model, env);
 
   verifyProfile(source, captured);
+
+  if (captured.metadataUserId.account_uuid !== account.accountUuid) {
+    throw new Error("Claude CLI used another account than pi's OAuth token. Request blocked.");
+  }
+
   saveSource(source);
 
   return captured;
 }
 
+// Share only a running warmup, so a run that saved no flags can retry.
+let flagWarmup: Promise<void> | undefined;
+
+// A new config has no feature flags, which changes the CLI's requests. One local run saves them.
+async function warmFlags(executable: string, model: string, home: ClaudeHome): Promise<void> {
+  if (!needsSavedFeatures()) {
+    return;
+  }
+
+  flagWarmup ??= discoverCliProfile(executable, model, { ...readProbeFlags().env, ...home.env })
+    .then(() => undefined)
+    .finally(() => {
+      flagWarmup = undefined;
+    });
+
+  await flagWarmup;
+
+  if (needsSavedFeatures()) {
+    throw new Error("Claude CLI didn't save its feature flags. Request blocked.");
+  }
+}
+
+// Pi reads the plan from a fixed URL before the scan. The binary must use the same one.
+function assertProfileEndpoint(source: SourceIdentity): void {
+  const expected = new URL(CLAUDE_PROFILE_URL);
+
+  if (source.origin !== expected.origin || source.profilePath !== expected.pathname) {
+    throw new Error("Claude CLI OAuth profile endpoint changed. Request blocked.");
+  }
+}
+
 export async function readClaudeIdentity(
-  launcher: string,
+  executable: string,
   version: string,
   model: string,
+  token: string,
   signal?: AbortSignal,
   validateSubscription?: (subscriptionType: string) => void,
 ): Promise<ClaudeIdentity> {
-  const sourceKey = `${launcher}:${version}`;
+  const sourceKey = `${executable}:${version}`;
 
-  const { accountKey, ...subscription } = await awaitAbort(
-    cached(subscriptions, sourceKey, () => readSubscription(launcher)),
-    signal,
-  );
+  // Check the plan before running the CLI with pi's token.
+  const account = await readAccount(token, signal);
 
-  validateSubscription?.(subscription.subscriptionType);
+  validateSubscription?.(account.subscriptionType);
 
-  // The compiled CLI uses the stored OAuth login. Check the subscription before running it.
+  // Another pi process may have switched the shared config to another account.
+  const home = claudeHome(account, token);
+
+  await awaitAbort(warmFlags(executable, model, home), signal);
+
   const source = await awaitAbort(
     cached(
       sources,
       sourceKey,
       async () =>
-        readSavedSource(launcher, version) ??
-        // Load Acorn only on a cache miss.
-        (await import("./scan.ts")).sourceIdentity(launcher, version, model),
+        readSavedSource(executable, version) ??
+        // Load the binary scanners only on a cache miss.
+        (await import("./scan.ts")).sourceIdentity(executable, version, model, home.env),
     ),
     signal,
   );
 
   assertCliUnchanged(source);
+  assertProfileEndpoint(source);
 
   const flags = readProbeFlags();
-  const profileKey = `${source.executableStamp}:${subscription.organizationId}:${accountKey}:${model}:${flags.key}`;
+  const env = { ...flags.env, ...home.env };
+  const accountKey = createHash("sha256").update(account.accountUuid).digest("hex");
+  const profileKey = `${source.executableStamp}:${account.organizationUuid}:${accountKey}:${model}:${flags.key}`;
 
   const profile = await awaitAbort(
-    cached(profiles, profileKey, () => captureProfile(launcher, model, source, flags)),
+    cached(profiles, profileKey, () => captureProfile(executable, model, source, account, env)),
     signal,
   );
 
@@ -357,22 +391,28 @@ export async function readClaudeIdentity(
   const readTurns = (turnSignal?: AbortSignal) =>
     awaitAbort(
       cachedOutcome(turnFormats, profileKey, () =>
-        captureTurns(launcher, model, source, profile, flags),
+        captureTurns(executable, model, source, profile, env),
       ),
       turnSignal,
     );
 
-  return { ...source, profile, ...subscription, readTurns };
+  return {
+    ...source,
+    profile,
+    subscriptionType: account.subscriptionType,
+    organizationId: account.organizationUuid,
+    readTurns,
+  };
 }
 
 async function captureTurns(
-  launcher: string,
+  executable: string,
   model: string,
   source: SourceIdentity,
   profile: CliProfile,
-  flags: ProbeFlags,
+  env: Readonly<Record<string, string>>,
 ): Promise<TurnFormat> {
-  const capture = await discoverTurnProfile(launcher, model, flags.env);
+  const capture = await discoverTurnProfile(executable, model, env);
 
   assertCliUnchanged(source);
 
@@ -386,9 +426,6 @@ async function captureTurns(
 
 export function assertCliUnchanged(identity: SourceIdentity): void {
   if (
-    identity.launchers.some(
-      ({ path, target, stamp }) => realpathSync(path) !== target || fileStamp(target) !== stamp,
-    ) ||
     fileStamp(identity.executable) !== identity.executableStamp ||
     process.execPath !== identity.runtimePath ||
     fileStamp(identity.runtimePath) !== identity.runtimeStamp

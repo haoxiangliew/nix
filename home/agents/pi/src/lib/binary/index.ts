@@ -1,4 +1,4 @@
-// Import the x64 decoder and JavaScript parser separately to defer loading WASM and Acorn.
+// Import the x64 decoder separately to defer loading WASM.
 
 export * from "./arm64.ts";
 

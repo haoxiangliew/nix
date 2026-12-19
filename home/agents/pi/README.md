@@ -31,13 +31,21 @@ The build fails if an update breaks a patch in `patches/`.
 
 ### `anthropic/`
 
-Use this extension with Claude Code on macOS ARM64 or Linux x86-64. Run `/reload` after changing accounts or updating pi or `claude`.
+Sends Anthropic OAuth requests as `claude --print` from the Claude Code binary in [`@anthropic-ai/claude-agent-sdk`](https://www.npmjs.com/package/@anthropic-ai/claude-agent-sdk), pinned in `package.json`. Pi blocks requests that it can't match. The installed Claude Code and its login are not used. Supports macOS ARM64 and Linux x86-64.
 
-Pi blocks Anthropic OAuth requests that do not match the installed `claude --print` headers, system prompt and body signature. On non-Enterprise plans, pi stops after the first reply that uses usage credits.
+Run `/login anthropic`. Run `/reload` after changing accounts or updating pi.
+
+On non-Enterprise plans, pi stops after the first reply that uses usage credits.
 
 The account's Claude Code catalog supplies models and badges for `/model` and the status line. Cyber Verification Program accounts get Claude Mythos. Catalog additions and renames disable Anthropic model updates from pi.dev.
 
-Pi refreshes `~/.pi/agent/extensions/anthropic-billing/model-catalog.json` at most once an hour. `--offline` skips refreshes.
+Files in `~/.pi/agent/extensions/anthropic-billing/`:
+
+| File                   | Contents                                                                                      |
+| ---------------------- | --------------------------------------------------------------------------------------------- |
+| `claude-home/`         | The binary's config for pi's account: device ID and feature flags. Deleted on account change. |
+| `source-identity.json` | Cached scan of the binary                                                                     |
+| `model-catalog.json`   | Model catalog. Refreshed at most once an hour. `--offline` skips refreshes.                   |
 
 ### `attention.ts`
 
@@ -203,7 +211,7 @@ The first footer line shows the selected segments. The second shows other extens
 
 - Omit `talk`, `autoMode` or `fast` to hide its status. `cvp` shows the Anthropic catalog badge. `daybreak` shows the Daybreak program.
 - `tokens` counts input `↑` and output `↓` since your last message. `~` marks estimated output.
-- `cost` shows session cost and plan. Pi reads the Codex plan from its login token and the Claude CLI plan from `claude auth status`. Unknown plans keep their original names.
+- `cost` shows session cost and plan. Pi reads the Codex plan from its login token and the Claude plan from its Anthropic login. Unknown plans keep their original names.
 - After `/login`, select a model to refresh the plan. `(sub)` means the plan is pending or unavailable. Offline mode skips the lookup. Errors show a warning.
 
 | Key                   | Default                  | Meaning                                                                                                                                            |

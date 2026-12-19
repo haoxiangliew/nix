@@ -5,14 +5,17 @@ import {
   branchTarget,
   calls,
   immediate,
+  isLocal,
   masked,
   matches,
+  memorySlot,
   pageAddress,
   readVector,
   requireSupported,
   trackCalls,
   uniquePattern,
   vectors,
+  type Arm64Memory,
   type Arm64Value,
   type Pattern,
 } from "../../lib/binary/index.ts";
@@ -27,17 +30,20 @@ import {
   unsigned,
 } from "./constants.ts";
 
-// MOVZ/MOVK of the seed into x1, then the hash reset and helper calls.
+// MOVZ/MOVK of the seed into x1, then the hash reset and helper calls. Releases change
+// register allocation and frame layout, so state pointers match SP or FP ADD/SUB and helper
+// inputs match any MOV.
+const frameAddress: Pattern[number] = [0x91000000, 0xbfc0001f];
 const seedPattern: Pattern = [
   [0xd2800001, 0xffe0001f],
   [0xf2a00001, 0xffe0001f],
   [0xf2c00001, 0xffe0001f],
   [0xf2e00001, 0xffe0001f],
-  [0x910003e0, 0xffc003ff],
+  frameAddress,
   [0x94000000, 0xfc000000],
-  [0xd10003a0, 0xffc003ff],
-  [0xaa1703e1, 0xffffffff],
-  [0xaa1603e2, 0xffffffff],
+  frameAddress,
+  [0xaa0003e1, 0xffe0ffff],
+  [0xaa0003e2, 0xffe0ffff],
   [0xd2800003, 0xffffffff],
   [0x94000000, 0xfc000000],
 ];
@@ -102,7 +108,7 @@ function needleArguments(registers: ReadonlyMap<number, Arm64Value>) {
   const alternate = registers.get(2)?.kind === "integer";
   const source = alternate ? registers.get(1) : registers.get(2);
   const size = alternate ? registers.get(2) : registers.get(3);
-  requireSupported(source?.kind === "address" || source?.kind === "stack");
+  requireSupported(source?.kind === "address" || isLocal(source));
   requireSupported(size?.kind === "integer" && size.value > 0 && size.value <= searchLimit);
 
   return { source, size: size.value };
@@ -111,7 +117,7 @@ function needleArguments(registers: ReadonlyMap<number, Arm64Value>) {
 function searchBytes(
   image: Arm64MachO,
   registers: ReadonlyMap<number, Arm64Value>,
-  stack: ReadonlyMap<number, number>,
+  memory: Arm64Memory,
 ): Search {
   const { source, size } = needleArguments(registers);
 
@@ -119,11 +125,11 @@ function searchBytes(
     return { kind: "address", bytes: Buffer.from(image.slice(source.value, size)) };
   }
 
-  requireSupported(source.kind === "stack");
+  requireSupported(isLocal(source));
   const bytes = Buffer.alloc(size);
 
   for (let index = 0; index < size; index += 1) {
-    const byte = stack.get(source.value + index);
+    const byte = memory.get(memorySlot(source.kind, source.value + index));
     requireSupported(byte !== undefined);
     bytes[index] = byte;
   }
@@ -139,12 +145,12 @@ function readSearches(
 ): Search[] {
   const result: Search[] = [];
 
-  trackCalls(words, address, (target, registers, stack) => {
+  trackCalls(words, address, (target, registers, memory) => {
     if (target !== searchTarget) {
       return;
     }
 
-    result.push(searchBytes(image, registers, stack));
+    result.push(searchBytes(image, registers, memory));
   });
 
   return result;

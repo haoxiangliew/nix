@@ -1,4 +1,4 @@
-export * from "./claude-auth.ts";
+export * from "./claude-profile.ts";
 
 export * from "./codex-catalog.ts";
 

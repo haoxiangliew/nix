@@ -4,18 +4,8 @@ import { X64Elf } from "./elf.ts";
 import { Arm64MachO } from "./macho.ts";
 import { readAddress } from "./segments.ts";
 
-export interface BunModule {
-  path: string;
-  source: Buffer;
-}
-
-interface StandaloneGraph {
-  modules: BunModule[];
-  program?: Buffer;
-}
-
 // Each module has six offset and length pairs, then four bytes for encoding, loader, format and side.
-// Optional records follow in flag order. Compiled modules may omit JavaScript.
+// Optional records follow in flag order.
 // https://raw.githubusercontent.com/oven-sh/bun/ff812d42052bc5fece7521cff1965320f5f638a5/src/standalone_graph/StandaloneModuleGraph.rs
 // https://raw.githubusercontent.com/oven-sh/bun/ff812d42052bc5fece7521cff1965320f5f638a5/src/standalone_graph/compiled_program.rs
 const recordBytes = 52;
@@ -58,7 +48,7 @@ function pointer(graph: Buffer, offset: number, terminator = 0): Buffer {
   return value;
 }
 
-function moduleName(bytes: Buffer): string {
+function modulePath(bytes: Buffer): string {
   const path = decoder.decode(bytes);
   requireGraph(
     path.startsWith("/$bunfs/root/") && !path.includes("\0") && posix.normalize(path) === path,
@@ -67,24 +57,14 @@ function moduleName(bytes: Buffer): string {
   return path;
 }
 
-interface ModuleRecord {
-  path: string;
-  source?: Buffer;
-}
-
-function moduleRecord(
-  graph: Buffer,
-  table: Buffer,
-  offset: number,
-  compiled: boolean,
-): ModuleRecord {
+function moduleName(graph: Buffer, table: Buffer, offset: number): string {
   const record = table.byteOffset - graph.byteOffset + offset;
 
   for (let field = 0; field < 48; field += 8) {
     pointer(graph, record + field);
   }
 
-  const path = moduleName(pointer(graph, record, 1));
+  const path = modulePath(pointer(graph, record, 1));
   const encoding = table[offset + 48]!;
   const loader = table[offset + 49]!;
   const format = table[offset + 50]!;
@@ -93,48 +73,18 @@ function moduleRecord(
   pointer(graph, record + 8, encoding === 2 ? 2 : 1);
   pointer(graph, record + 40, 1);
 
-  if (loader > 3) {
-    return { path };
-  }
-
-  requireGraph(loader === 1 && encoding === 1 && (format === 1 || format === 2));
-
-  return { path, source: javascriptSource(graph, record, compiled) };
+  return path;
 }
 
-function javascriptSource(graph: Buffer, record: number, compiled: boolean): Buffer | undefined {
-  const source = pointer(graph, record + 8);
-
-  if (source.length === 0) {
-    requireGraph(compiled);
-
-    return undefined;
-  }
-
-  return source;
-}
-
-function modules(graph: Buffer, table: Buffer, flags: number): BunModule[] {
+function checkModules(graph: Buffer, table: Buffer): void {
   requireGraph(table.length > 0 && table.length % recordBytes === 0);
   const names = new Set<string>();
-  const result: BunModule[] = [];
-  const compiled = (flags & compiledProgramFlag) !== 0;
 
   for (let offset = 0; offset < table.length; offset += recordBytes) {
-    const record = moduleRecord(graph, table, offset, compiled);
-    requireGraph(!names.has(record.path));
-    names.add(record.path);
-
-    if (record.source) {
-      result.push({ path: record.path, source: record.source });
-    }
+    const name = moduleName(graph, table, offset);
+    requireGraph(!names.has(name));
+    names.add(name);
   }
-
-  if (result.length === 0) {
-    requireGraph(compiled);
-  }
-
-  return result;
 }
 
 function u32(graph: Buffer, offset: number): number {
@@ -179,7 +129,7 @@ function compiledProgram(graph: Buffer, table: Buffer, flags: number): Buffer {
   return image;
 }
 
-function parseGraph(bytes: Buffer): StandaloneGraph {
+function parseGraph(bytes: Buffer): Buffer {
   requireGraph(bytes.length >= offsetsBytes + trailer.length);
   const offsets = bytes.length - offsetsBytes - trailer.length;
   requireGraph(bytes.subarray(offsets + offsetsBytes).equals(trailer));
@@ -191,11 +141,13 @@ function parseGraph(bytes: Buffer): StandaloneGraph {
   const argv = region(contents, bytes.readUInt32LE(offsets + 20), bytes.readUInt32LE(offsets + 24));
   requireGraph(region(contents, argv.byteOffset - contents.byteOffset + argv.length, 1)[0] === 0);
 
-  const files = modules(contents, table, flags);
+  checkModules(contents, table);
 
-  return (flags & compiledProgramFlag) === 0
-    ? { modules: files }
-    : { modules: files, program: compiledProgram(contents, table, flags) };
+  if ((flags & compiledProgramFlag) === 0) {
+    throw new Error("Claude CLI binary isn't a Bun compiled program. Request blocked.");
+  }
+
+  return compiledProgram(contents, table, flags);
 }
 
 function payload(bytes: Buffer): Buffer {
@@ -223,7 +175,7 @@ function payload(bytes: Buffer): Buffer {
   }
 }
 
-export function readStandaloneGraph(bytes: Buffer): StandaloneGraph {
+export function readCompiledProgram(bytes: Buffer): Buffer {
   const blob = payload(bytes);
   requireGraph(blob.length >= 8);
   const length = readAddress(blob, 0);

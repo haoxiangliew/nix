@@ -9,7 +9,7 @@ export function requireSupported(condition: boolean, detail?: string): asserts c
   if (!condition) {
     const context = detail === undefined ? "" : ` (${detail})`;
 
-    throw new Error(`The installed Claude CLI build is unsupported${context}. Request blocked.`);
+    throw new Error(`The Claude Agent SDK binary is unsupported${context}. Request blocked.`);
   }
 }
 

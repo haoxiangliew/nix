@@ -174,11 +174,12 @@ function probeEnvironment(origin: string, added: Readonly<Record<string, string>
   const env = { ...Bun.env };
 
   for (const name of [
-    // Use the same OAuth login as pi.
+    // Callers pass pi's OAuth token and config directory.
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_AUTH_TOKEN",
     "CLAUDE_CODE_OAUTH_TOKEN",
     "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
+    "CLAUDE_CONFIG_DIR",
     // Custom headers may contain secrets.
     "ANTHROPIC_CUSTOM_HEADERS",
     "CLAUDE_CODE_USE_BEDROCK",

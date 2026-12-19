@@ -1,12 +1,19 @@
 import { readFileSync, statSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { Type, type Static, type TSchema } from "typebox";
 import { Value } from "typebox/value";
 
+import { claudeHomeDir } from "./home.ts";
+
 // Local probes must use the same feature flags as a normal CLI run.
 
-type Environment = Readonly<Record<string, string | undefined>>;
+type Environment = Readonly<Record<string, string | undefined>> & {
+  readonly CLAUDE_CONFIG_DIR: string;
+};
+
+function homeEnvironment(): Environment {
+  return { ...Bun.env, CLAUDE_CONFIG_DIR: claudeHomeDir() };
+}
 
 const ClaudeConfig = Type.Object({
   cachedGrowthBookFeatures: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
@@ -65,22 +72,11 @@ function customOAuth(env: Environment): boolean {
   return (env.CLAUDE_CODE_CUSTOM_OAUTH_URL?.trim() ?? "") !== "";
 }
 
-function isFilled(path: string): boolean {
-  const info = statSync(path, { throwIfNoEntry: false });
-
-  return info !== undefined && info.isFile() && info.size > 0;
-}
-
+// The probe inherits CLAUDE_CODE_CUSTOM_OAUTH_URL, which selects another config file.
 function configPath(env: Environment): string {
-  const legacy = join(env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), ".config.json");
-
-  if (isFilled(legacy)) {
-    return legacy;
-  }
-
   const suffix = customOAuth(env) ? "-custom-oauth" : "";
 
-  return join(env.CLAUDE_CONFIG_DIR || homedir(), `.claude${suffix}.json`);
+  return join(env.CLAUDE_CONFIG_DIR, `.claude${suffix}.json`);
 }
 
 function stampOf(path: string): string | undefined {
@@ -117,11 +113,15 @@ function savedFeatures(env: Environment): ReadonlyMap<string, unknown> {
   }
 }
 
+export function needsSavedFeatures(env: Environment = homeEnvironment()): boolean {
+  return flagSource(env) === "enabled" && savedFeatures(env).size === 0;
+}
+
 export function featureValue<Schema extends TSchema>(
   name: string,
   schema: Schema,
   fallback: Static<Schema>,
-  env: Environment = Bun.env,
+  env: Environment = homeEnvironment(),
 ): Static<Schema> | undefined {
   const value = flagSource(env) === "off" ? fallback : (savedFeatures(env).get(name) ?? fallback);
 
@@ -189,7 +189,7 @@ const keyFlags = [
 ];
 
 // A local API URL disables threading. Preserve the settings a normal CLI run would use.
-export function readProbeFlags(env: Environment = Bun.env): ProbeFlags {
+export function readProbeFlags(env: Environment = homeEnvironment()): ProbeFlags {
   const source = flagSource(env);
   const added = gateEnvironment(env);
   const flags = keyFlags.map((name) => featureValue(name, Type.Unknown(), null, env));

@@ -1,7 +1,6 @@
 const fieldNameCharacters = new Set("abcdefghijklmnopqrstuvwxyz0123456789_");
 
-// Field names allow only lowercase snake_case, so a NUL can occur only in a value.
-export function attributionEntries(source: string): [string, string][] {
+function attributionEntries(source: string): [string, string][] {
   const entries = source.split(";");
 
   if (entries.length < 2 || entries.pop() !== "") {

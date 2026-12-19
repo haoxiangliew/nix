@@ -1,10 +1,10 @@
 import type { FetchFunction } from "@earendil-works/pi-ai";
 
-import { createHash } from "node:crypto";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 
-import { requestHeaders, type FetchInput, awaitAbort, cached } from "../lib/core/index.ts";
+import { readClaudeProfile, type ClaudeProfile } from "../lib/accounts/index.ts";
+import { requestHeaders, type FetchInput } from "../lib/core/index.ts";
 import {
   hasBeta,
   isRequestId,
@@ -52,11 +52,6 @@ const Payload = Type.Object({
   diagnostics: Type.Optional(Type.Never()),
 });
 
-const AccountProfile = Type.Object({
-  account: Type.Object({ uuid: Text }),
-  organization: Type.Object({ uuid: Text }),
-});
-
 type Payload = Static<typeof Payload>;
 
 interface PreparedRequest {
@@ -76,9 +71,7 @@ export type { BillingSession };
 
 type BillingIdentity =
   | Error
-  | ((model: string, signal: AbortSignal | undefined) => Promise<ClaudeIdentity>);
-
-const accounts = new Map<string, Promise<void>>();
+  | ((model: string, token: string, signal: AbortSignal | undefined) => Promise<ClaudeIdentity>);
 
 function firstUserText(payload: Payload): string {
   const content = payload.messages.find((message) => message.role === "user")?.content;
@@ -347,55 +340,32 @@ function attributedBody(
   return signCliBody(JSON.stringify(orderedBody(body)), identity.signer);
 }
 
-async function fetchAccount(
-  upstream: FetchFunction,
-  headers: Headers,
-  identity: ClaudeIdentity,
-): Promise<void> {
-  try {
-    const response = await upstream(new URL(identity.profilePath, identity.origin), {
-      headers: {
-        authorization: headers.get("authorization")!,
-        "user-agent": identity.profile.headers["user-agent"]!,
-        "content-type": "application/json",
-        "cache-control": "no-cache",
-      },
-      signal: AbortSignal.timeout(10_000),
-    });
-
-    const profile: unknown = await response.json();
-
-    if (
-      !response.ok ||
-      !Value.Check(AccountProfile, profile) ||
-      profile.account.uuid !== identity.profile.metadataUserId.account_uuid ||
-      profile.organization.uuid !== identity.organizationId
-    ) {
-      throw new Error("account mismatch");
-    }
-  } catch (cause) {
-    throw new Error(
-      "Pi couldn't match its Anthropic OAuth account to the Claude CLI. Request blocked.",
-      { cause },
-    );
-  }
-}
-
 export async function assertAccount(
-  upstream: FetchFunction,
   headers: Headers,
   identity: ClaudeIdentity,
   signal: AbortSignal | undefined,
 ): Promise<void> {
-  const key =
-    createHash("sha256").update(headers.get("authorization")!).digest("hex") +
-    identity.profile.metadataUserId.account_uuid +
-    identity.organizationId;
+  const blocked =
+    "Pi couldn't match its Anthropic OAuth account to the Claude CLI. Request blocked.";
+  let profile: ClaudeProfile;
 
-  await awaitAbort(
-    cached(accounts, key, () => fetchAccount(upstream, headers, identity)),
-    signal,
-  );
+  try {
+    profile = await readClaudeProfile(
+      headers.get("authorization")!.slice("Bearer ".length),
+      signal,
+    );
+  } catch (cause) {
+    signal?.throwIfAborted();
+
+    throw new Error(blocked, { cause });
+  }
+
+  if (
+    profile.accountUuid !== identity.profile.metadataUserId.account_uuid ||
+    profile.organizationUuid !== identity.organizationId
+  ) {
+    throw new Error(blocked);
+  }
 }
 
 function messageUrl(input: FetchInput): URL | null {
@@ -472,7 +442,7 @@ async function prepareRequest(
   const signal = init?.signal ?? undefined;
   assertBillingReady(identity.subscriptionType, session.quotaError);
   await assertHeaders(headers, identity, signal);
-  await assertAccount(upstream, headers, identity, signal);
+  await assertAccount(headers, identity, signal);
   assertCliUnchanged(identity);
   const turns = await turnFormat(identity, payload, headers, session, signal);
   const plan = planThread(payload.thread, turns, session);
@@ -555,7 +525,8 @@ async function prepareOAuth(
   }
 
   const payload = parsePayload(init);
-  const resolved = await identity(payload.model, init?.signal ?? undefined);
+  const token = headers.get("authorization")!.slice("Bearer ".length);
+  const resolved = await identity(payload.model, token, init?.signal ?? undefined);
 
   if (url.origin !== resolved.origin) {
     throw new Error("Pi and Claude CLI Anthropic origins differ. Request blocked.");

@@ -1,8 +1,13 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+import { Type } from "typebox";
+import { Value } from "typebox/value";
+
 import { awaitAbort, registerFetchWrapper } from "../lib/core/index.ts";
 import { billingFetch } from "./billing-fetch.ts";
-import { catalogUpdates } from "./catalog/refresh.ts";
+import { catalogUpdates, oauthToken } from "./catalog/refresh.ts";
 import { readClaudeIdentity, type ClaudeIdentity } from "./identity/identity.ts";
 import { assertBillingReady } from "./quota.ts";
 import {
@@ -21,17 +26,58 @@ import {
   startTurn,
 } from "./session.ts";
 
+const sdkPackage = "@anthropic-ai/claude-agent-sdk";
+
+// Mirror the SDK's own choice of native binary package.
+function binaryPackages(): string[] {
+  const { platform, arch } = process;
+
+  if (platform !== "linux") {
+    return [`${sdkPackage}-${platform}-${arch}`];
+  }
+
+  const report = process.report?.getReport() as { header?: { glibcVersionRuntime?: string } };
+  const musl = report?.header !== undefined && report.header.glibcVersionRuntime === undefined;
+  const variants = [`${sdkPackage}-linux-${arch}`, `${sdkPackage}-linux-${arch}-musl`];
+
+  return musl ? variants.toReversed() : variants;
+}
+
+const ModuleNotFound = Type.Object({
+  code: Type.Union([Type.Literal("MODULE_NOT_FOUND"), Type.Literal("ERR_MODULE_NOT_FOUND")]),
+});
+
+function isModuleNotFound(cause: unknown): boolean {
+  return Value.Check(ModuleNotFound, cause);
+}
+
+function locateBinary(): string {
+  // Pi loads extensions from data: URLs, so resolve platform packages from the SDK's path.
+  const sdk = createRequire(fileURLToPath(import.meta.resolve(sdkPackage)));
+
+  for (const name of binaryPackages()) {
+    try {
+      return sdk.resolve(`${name}/claude`);
+    } catch (cause) {
+      // Package managers install only the host's variant.
+      if (!isModuleNotFound(cause)) {
+        throw new Error(`Pi couldn't resolve ${name}. Request blocked.`, { cause });
+      }
+    }
+  }
+
+  throw new Error(
+    `Pi can't find the Claude Agent SDK's native binary for ${process.platform}-${process.arch}. Request blocked.`,
+  );
+}
+
 async function locateCli(pi: ExtensionAPI): Promise<{ path: string; version: string }> {
-  const [versionResult, pathResult] = await Promise.all([
-    pi.exec("claude", ["--version"], { timeout: 5000 }),
-    pi.exec("which", ["claude"], { timeout: 5000 }),
-  ]);
+  const path = locateBinary();
+  const result = await pi.exec(path, ["--version"], { timeout: 5000 });
+  const version = /^(\d+\.\d+\.\d+)\b/m.exec(result.stdout)?.[1];
 
-  const version = /^(\d+\.\d+\.\d+)\b/m.exec(versionResult.stdout)?.[1];
-  const path = pathResult.stdout.trim();
-
-  if (versionResult.code !== 0 || pathResult.code !== 0 || version === undefined || path === "") {
-    throw new Error("Pi can't find the installed Claude CLI. Request blocked.");
+  if (result.code !== 0 || version === undefined) {
+    throw new Error("Pi can't run the Claude Agent SDK's native binary. Request blocked.");
   }
 
   return { path, version };
@@ -55,6 +101,7 @@ export default function (pi: ExtensionAPI) {
 
   const identity = async (
     model: string,
+    oauth: string,
     signal?: AbortSignal,
     owner = session,
   ): Promise<ClaudeIdentity> => {
@@ -64,7 +111,7 @@ export default function (pi: ExtensionAPI) {
     });
     const { path, version } = await awaitAbort(cli, signal);
 
-    return readClaudeIdentity(path, version, model, signal, (subscriptionType) =>
+    return readClaudeIdentity(path, version, model, oauth, signal, (subscriptionType) =>
       assertBillingReady(subscriptionType, owner.quotaError),
     );
   };
@@ -80,7 +127,7 @@ export default function (pi: ExtensionAPI) {
     let resolved: ClaudeIdentity;
 
     try {
-      resolved = await identity(model.id);
+      resolved = await identity(model.id, await oauthToken(ctx.modelRegistry, model));
     } catch (cause) {
       ctx.ui.notify(
         cause instanceof Error
@@ -116,7 +163,12 @@ export default function (pi: ExtensionAPI) {
     shared.handlers.set(token, (upstream, side) => {
       const owner = session;
 
-      return billingFetch(upstream, (model, signal) => identity(model, signal, owner), owner, side);
+      return billingFetch(
+        upstream,
+        (model, oauth, signal) => identity(model, oauth, signal, owner),
+        owner,
+        side,
+      );
     });
     routeBillingRegistry(ctx.modelRegistry, token);
     catalogs.start(ctx);
