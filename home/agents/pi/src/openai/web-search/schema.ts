@@ -3,8 +3,8 @@ import { Type, type TSchema } from "typebox";
 import { Value } from "typebox/value";
 
 // Ports codex-rs/codex-api/src/search.rs, ext/web-search/src/schema.rs and description.rs.
-
-export const LITERATURE_SEARCH_QUERY = "literature_search_query";
+// Leaves out literature_search_query. The search service rejects it per account with HTTP 403,
+// which fails every other command in the same call.
 
 const Count = (description: string) => Type.Integer({ minimum: 0, description });
 
@@ -53,17 +53,7 @@ const commands = {
   ),
 };
 
-const literature = {
-  [LITERATURE_SEARCH_QUERY]: Queries(
-    "Search for scientific papers. Open relevant papers and cite the primary sources you use.",
-  ),
-};
-
-export function commandsSchema(supportsLiterature: boolean) {
-  const { search_query, ...rest } = commands;
-
-  return Type.Object({ search_query, ...(supportsLiterature ? literature : {}), ...rest });
-}
+export const commandsSchema = Type.Object(commands);
 
 const Optional = (description: string) => Type.Optional(Type.String({ description }));
 
@@ -107,19 +97,13 @@ const hidden: Record<string, TSchema> = {
   ),
 };
 
-const COMMANDS = new Set([
-  ...Object.keys(commands),
-  LITERATURE_SEARCH_QUERY,
-  ...Object.keys(hidden),
-]);
+const COMMANDS = new Set([...Object.keys(commands), ...Object.keys(hidden)]);
 
 // Pi already validated the advertised commands.
-export function parseCommands(
-  params: Record<string, unknown>,
-  supportsLiterature: boolean,
-): Record<string, unknown> {
-  if (!supportsLiterature && params[LITERATURE_SEARCH_QUERY] !== undefined) {
-    throw new Error(`${LITERATURE_SEARCH_QUERY} is unavailable for this model`);
+export function parseCommands(params: Record<string, unknown>): Record<string, unknown> {
+  // Models still call it from older transcripts.
+  if (params["literature_search_query"] !== undefined) {
+    throw new Error("literature_search_query is unavailable. Use search_query instead.");
   }
 
   for (const [name, schema] of Object.entries(hidden)) {
@@ -151,19 +135,12 @@ const STANDARD_PROMPT_MODELS = [
   "gpt-6.1-terra",
 ];
 
-const LITERATURE_GUIDANCE =
-  "\n## Literature search guidance\nFor arXiv papers, web search queries search titles and abstracts, while literature_search_query also searches the full text. Relevant papers may be missed when the information you need appears only in the body of the paper. You can use literature_search_query when answering requires finding research papers and arXiv is a relevant source.\n";
-
 function markdown(name: string): string {
   return readFileSync(new URL(name, import.meta.url), "utf8");
 }
 
-export function toolDescription(modelId: string | undefined, supportsLiterature: boolean): string {
-  if (STANDARD_PROMPT_MODELS.some((name) => modelId?.includes(name) === true)) {
-    return markdown("./web_run_description.md");
-  }
-
-  const compact = markdown("./web_run_compact_description.md");
-
-  return supportsLiterature ? compact + LITERATURE_GUIDANCE : compact;
+export function toolDescription(modelId: string | undefined): string {
+  return STANDARD_PROMPT_MODELS.some((name) => modelId?.includes(name) === true)
+    ? markdown("./web_run_description.md")
+    : markdown("./web_run_compact_description.md");
 }

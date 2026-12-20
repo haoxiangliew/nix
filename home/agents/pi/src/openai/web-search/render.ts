@@ -27,14 +27,14 @@ export function escapeControl(text: string): string {
 
 const TextResult = Type.Object({
   type: Type.Literal("text_result"),
-  url: Type.String(),
+  url: Type.Optional(Type.String()),
   title: Type.Optional(Type.String()),
 });
 
 // Results of other types, such as images, carry no source to list.
 export const SearchResult = Type.Object({ type: Type.String() });
 
-// The model already has the text.
+// The model already has the text. PDF screenshot results have no url.
 export function sources(results: readonly Static<typeof SearchResult>[] = []): Source[] {
   return results.flatMap((result, index) => {
     if (result.type !== "text_result") {
@@ -49,7 +49,7 @@ export function sources(results: readonly Static<typeof SearchResult>[] = []): S
       );
     }
 
-    return [{ title: result.title, url: result.url }];
+    return result.url === undefined ? [] : [{ title: result.title, url: result.url }];
   });
 }
 
@@ -73,7 +73,7 @@ function operations(args: Args, names: string[]): Operation[] {
 
 // Mirrors Codex's web_search_action_detail.
 function action(args: Args): string {
-  const queries = operations(args, ["search_query", "literature_search_query", "image_query"]);
+  const queries = operations(args, ["search_query", "image_query"]);
 
   if (queries.length > 0) {
     return `Searching ${queries.map(({ q }) => q).join(" | ")}`;

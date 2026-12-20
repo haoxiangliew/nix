@@ -25,12 +25,7 @@ import {
   sources,
   type Details,
 } from "./render.ts";
-import {
-  commandsSchema,
-  LITERATURE_SEARCH_QUERY,
-  parseCommands,
-  toolDescription,
-} from "./schema.ts";
+import { commandsSchema, parseCommands, toolDescription } from "./schema.ts";
 import { prefixBytes, tokenBudget, truncateText } from "./truncate.ts";
 
 // Ports Codex's standalone web search: codex-rs/ext/web-search in openai/codex at 015531a.
@@ -76,7 +71,6 @@ const SearchResponse = Type.Object({
 
 interface Search {
   model: string;
-  supportsLiterature: boolean;
   budget: TruncationPolicy;
   config: Config;
 }
@@ -132,7 +126,7 @@ async function request(ctx: ExtensionContext, search: Search, params: Record<str
     id,
     model: search.model,
     input: recentInput(ctx.sessionManager.buildContextEntries()),
-    commands: parseCommands(params, search.supportsLiterature),
+    commands: parseCommands(params),
     settings: settings(search.config),
     max_output_tokens: tokenBudget(search.budget),
   });
@@ -170,8 +164,6 @@ async function run(
   return parsed;
 }
 
-// Like Codex, the reading model picks the description and budget, and the searching model
-// picks the schema.
 function searchFor(
   reader: Model<Api> | undefined,
   config: Config,
@@ -181,7 +173,6 @@ function searchFor(
 
   return {
     model,
-    supportsLiterature: models?.get(model)?.supportedTools.has(LITERATURE_SEARCH_QUERY) ?? false,
     budget: budget(reader, models),
     config,
   };
@@ -228,9 +219,9 @@ export function webSearch(pi: ExtensionAPI): void {
     pi.registerTool({
       name: TOOL,
       label: "Web",
-      description: toolDescription(registration.reader?.id, search.supportsLiterature),
+      description: toolDescription(registration.reader?.id),
       promptSnippet: "Search the web, open pages and find text in them",
-      parameters: commandsSchema(search.supportsLiterature),
+      parameters: commandsSchema,
       async execute(_id, params, signal, _onUpdate, context) {
         // Pi can reactivate a stale registration from the transcript.
         if (registration.generation !== generation) {

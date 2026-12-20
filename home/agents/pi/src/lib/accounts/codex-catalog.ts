@@ -12,7 +12,6 @@ export interface CodexModel {
   serviceTiers: ReadonlySet<string>;
   cyber: readonly string[];
   daybreakAvailability: string | undefined;
-  supportedTools: ReadonlySet<string>;
   truncationPolicy: TruncationPolicy | undefined;
 }
 
@@ -28,7 +27,6 @@ const CatalogBody = Type.Object({
     Type.Object({
       slug: Type.String(),
       service_tiers: Type.Optional(Type.Array(Type.Object({ id: Type.String() }))),
-      experimental_supported_tools: Type.Optional(Type.Array(Type.String())),
       truncation_policy: Type.Optional(
         Type.Object({
           mode: Type.Union([Type.Literal("tokens"), Type.Literal("bytes")]),
@@ -136,7 +134,6 @@ async function download(url: string, headers: Headers, version: string): Promise
         serviceTiers: new Set((model.service_tiers ?? []).map((t) => t.id)),
         cyber: model.available_access_programs?.cyber ?? [],
         daybreakAvailability: model.available_access_programs?.daybreak_availability ?? undefined,
-        supportedTools: new Set(model.experimental_supported_tools),
         truncationPolicy: model.truncation_policy,
       },
     ]),
