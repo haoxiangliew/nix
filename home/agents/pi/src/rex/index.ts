@@ -637,6 +637,9 @@ export default function (pi: ExtensionAPI) {
     return;
   }
 
+  // Copy to the device running the Rex app, not the host.
+  process.env.PI_CLIPBOARD_OSC52 ??= "1";
+
   const own = ownBlock;
 
   // Reserve agent names during worktree creation.

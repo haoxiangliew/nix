@@ -146,7 +146,7 @@ Herdr opens each worktree in its own workspace. Once the work is committed, pi r
 
 #### `rex/`
 
-Rex opens each worktree in its own tab. `rex_start` and `rex_run` work across sessions.
+Rex opens each worktree in its own tab. `rex_start` and `rex_run` work across sessions. Copies from pi go to the clipboard of the device running the Rex app, through OSC 52. Set `PI_CLIPBOARD_OSC52=0` to copy on the host instead.
 
 Rex lists agents that use its [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status). The pane label is the agent name. Only terminals count as panes.
 
