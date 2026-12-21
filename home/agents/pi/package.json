@@ -20,10 +20,10 @@
     "@earendil-works/pi-coding-agent": "1.10.0",
     "@earendil-works/pi-tui": "1.10.0",
     "@types/bun": "1.5.0",
-    "oxfmt": "0.83.0",
-    "oxlint": "1.98.0",
+    "oxfmt": "0.84.0",
+    "oxlint": "1.99.0",
     "oxlint-tsgolint": "7.1.2000",
-    "pi-better-background-tasks": "0.27.0",
+    "pi-better-background-tasks": "0.27.3",
     "taze": "21.3.0",
     "typebox": "1.4.10"
   }
