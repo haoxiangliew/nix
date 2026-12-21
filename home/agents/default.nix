@@ -601,7 +601,7 @@ in
         package = pkgs.llm-agents.claude-code;
         settings = {
           theme = "auto";
-          tui = "fullscreen";
+          tui = "default";
           permissions.defaultMode = "auto";
           outputStyle = "Concise";
           showThinkingSummaries = true;
@@ -624,6 +624,7 @@ in
           features.daemon_auto_start = false;
           model_context_window = 872000;
           tui = {
+            alternate_screen = "never";
             status_line = [
               "model-with-reasoning"
               "current-dir"

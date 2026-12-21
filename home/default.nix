@@ -160,6 +160,14 @@
       settings = {
         disableStartupPopups = true;
         promptToReturnFromSubprocess = false;
+        os =
+          let
+            clip = pkgs.callPackage ./clip.nix { };
+          in
+          {
+            copyToClipboardCmd = "printf %s {{text}} | ${clip}/bin/clip copy";
+            readFromClipboardCmd = "${clip}/bin/clip paste";
+          };
         git = {
           overrideGpg = true;
           diffRenderers = [

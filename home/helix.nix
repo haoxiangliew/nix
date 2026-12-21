@@ -21,6 +21,20 @@
     settings = {
       theme = "dracula-pro";
       editor.workspace-trust.level = "insecure";
+      editor.clipboard-provider.custom =
+        let
+          clip = pkgs.callPackage ./clip.nix { };
+        in
+        {
+          yank = {
+            command = "${clip}/bin/clip";
+            args = [ "paste" ];
+          };
+          paste = {
+            command = "${clip}/bin/clip";
+            args = [ "copy" ];
+          };
+        };
       keys.normal = {
         # yazi
         C-y = [
