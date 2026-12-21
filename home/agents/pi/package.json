@@ -23,7 +23,7 @@
     "oxfmt": "0.83.0",
     "oxlint": "1.98.0",
     "oxlint-tsgolint": "7.1.2000",
-    "pi-better-background-tasks": "0.26.1",
+    "pi-better-background-tasks": "0.27.0",
     "taze": "21.3.0",
     "typebox": "1.4.10"
   }
