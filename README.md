@@ -1,10 +1,12 @@
 # Nix configuration
 
-This flake supports Fedora Silverblue on `x86_64-linux` and macOS on `aarch64-darwin`.
+Flake for Fedora Silverblue on `x86_64-linux` and macOS on `aarch64-darwin`.
 
 ## Silverblue
 
-Install [haoxiangliew/silverblue](https://github.com/haoxiangliew/silverblue). Before the first switch, enable the flake's binary caches in `/etc/nix/nix.conf`. Replace `$USER` with your login name.
+Install [haoxiangliew/silverblue](https://github.com/haoxiangliew/silverblue).
+
+Before the first switch, enable the flake's binary caches in `/etc/nix/nix.conf`. Replace `$USER` with your login name:
 
 ```text
 trusted-users = root $USER
@@ -18,31 +20,55 @@ First switch:
 nix run home-manager/release-26.11 -- switch --flake .#$USER@$HOSTNAME
 ```
 
-For later switches, run `home-manager switch --flake .#$USER@$HOSTNAME`.
+Later switches:
+
+```bash
+home-manager switch --flake .#$USER@$HOSTNAME
+```
 
 ### Captive portals
 
-Run `captive-portal [interface]` if the sign-in page fails to load. The default is the active Wi-Fi link. Sign in when GNOME prompts you. On exit, even after Ctrl+C, the script restores DNS over TLS and flushes the DNS cache.
+```bash
+captive-portal [interface]
+```
+
+Use this when a sign-in page fails to load. `interface` defaults to the active Wi-Fi link. Sign in when GNOME prompts. On exit, including Ctrl+C, the script restores DNS over TLS and flushes the DNS cache.
 
 To disable DNS over TLS manually on `wlp1s0`:
 
 ```bash
 resolvectl dnsovertls wlp1s0 no
 nmcli networking connectivity check
-```
-
-After signing in, restore the link settings:
-
-```bash
+# sign in
 resolvectl revert wlp1s0
 resolvectl flush-caches
 ```
 
 ### 1Password
 
-Use the nightly build because the [stable release fails on rpm-ostree](https://www.1password.community/1password-at-home-31/update-to-fedora-silverblue-fails-25075).
+These steps follow the [1Password Fedora instructions](https://support.1password.com/install-linux/#fedora-or-red-hat-enterprise-linux), with `rpm-ostree` in place of `dnf`.
 
-Set [Yama's ptrace scope](https://support.1password.com/linux-ptrace-scope-issue/#if-yama-is-loaded) before importing or exporting files:
+As root, create `/etc/yum.repos.d/1password.repo`:
+
+```ini
+[1password]
+name=1Password Stable Channel
+baseurl=https://downloads.1password.com/linux/rpm/stable/$basearch
+enabled=1
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=https://downloads.1password.com/linux/keys/1password.asc
+```
+
+Install, then reboot:
+
+```bash
+rpm-ostree install 1password
+```
+
+The signing key is `3FEF9748469ADBE15DA7CA80AC2D62742012EA22`.
+
+Importing and exporting files requires [Yama ptrace scope 1](https://support.1password.com/linux-ptrace-scope-issue/#if-yama-is-loaded):
 
 ```bash
 sudo sysctl -w kernel.yama.ptrace_scope=1 | sudo tee -a /etc/sysctl.conf
@@ -62,9 +88,13 @@ First switch:
 sudo -H nix run github:LnL7/nix-darwin/nix-darwin-26.11#darwin-rebuild -- switch --flake .#$USER@$HOSTNAME
 ```
 
-For later switches, run `sudo darwin-rebuild switch --flake .#$USER@$HOSTNAME`.
+Later switches:
 
-## Fish as the login shell
+```bash
+sudo darwin-rebuild switch --flake .#$USER@$HOSTNAME
+```
+
+## Fish login shell
 
 ```bash
 echo "$HOME/.nix-profile/bin/fish" | sudo tee -a /etc/shells
