@@ -644,7 +644,10 @@ in
         package = piPackage;
         settings = {
           theme = "light/dracula-pro";
-          terminal.showTerminalProgress = true;
+          terminal = {
+            showTerminalProgress = true;
+            clearOnShrink = true;
+          };
           showHardwareCursor = true;
           tuiMode = "regular";
           # Pi runs `npm view`. Bun calls it `bun info`.
