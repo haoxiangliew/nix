@@ -645,6 +645,7 @@ in
           theme = "light/dracula-pro";
           terminal.showTerminalProgress = true;
           showHardwareCursor = true;
+          fullscreenCopyOnSelect = false;
           # Pi runs `npm view`. Bun calls it `bun info`.
           npmCommand = [
             (lib.getExe (
