@@ -39,6 +39,20 @@
     direnv = {
       enable = true;
       nix-direnv.enable = true;
+      # Skip nix-direnv's `nix flake archive` with lazy-trees.
+      stdlib = ''
+        if declare -F _nix >/dev/null; then
+          eval "$(declare -f _nix | sed '1s/^_nix /_nix_direnv_orig_nix /')"
+          _nix() {
+            if [[ $1 == flake && $2 == archive ]] &&
+              [[ $(_nix_direnv_orig_nix config show lazy-trees 2>/dev/null) == true ]]; then
+              echo '{}'
+              return
+            fi
+            _nix_direnv_orig_nix "$@"
+          }
+        fi
+      '';
     };
     eza = {
       enable = true;
