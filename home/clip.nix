@@ -7,13 +7,31 @@ writeShellApplication {
   text = ''
     in_rex() { [ "''${TERM_PROGRAM:-}" = rex ]; }
 
+    # Helix runs clipboard commands in a new session, without /dev/tty.
+    terminal() {
+      local pid=$$ tty
+      while [ "$pid" -gt 1 ]; do
+        tty=$(ps -o tty= -p "$pid" | tr -d ' ')
+        case "$tty" in
+          "" | "?" | "??") ;;
+          *)
+            echo "/dev/$tty"
+            return
+            ;;
+        esac
+        pid=$(ps -o ppid= -p "$pid" | tr -d ' ')
+      done
+      return 1
+    }
+
     case "''${1:-}" in
       copy)
         if ! in_rex; then
           command -v pbcopy >/dev/null && exec pbcopy
           [ -n "''${WAYLAND_DISPLAY:-}" ] && command -v wl-copy >/dev/null && exec wl-copy --type text/plain
         fi
-        printf '\033]52;c;%s\a' "$(base64 | tr -d '\n')" >/dev/tty
+        tty=$(terminal)
+        printf '\033]52;c;%s\a' "$(base64 | tr -d '\n')" >"$tty"
         ;;
       paste)
         # OSC 52 can't read the device's clipboard, and wl-paste hangs while GNOME is locked.
