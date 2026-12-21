@@ -96,8 +96,7 @@ let
         let
           allowed = meta.${field} or null;
         in
-        allowed == null
-        || (if builtins.isList allowed then lib.elem value allowed else allowed == value);
+        allowed == null || (if builtins.isList allowed then lib.elem value allowed else allowed == value);
     in
     allows "os" (if hostPlatform.isDarwin then "darwin" else "linux")
     && allows "cpu" (if hostPlatform.isAarch64 then "arm64" else "x64")
@@ -122,16 +121,18 @@ let
         startSet = map (key: { inherit key; }) packages;
         operator =
           { key }:
-          map (
-            dependency:
-            if bunLock.packages ? "${key}/${dependency}" then
-              throw "${key} needs its own version of ${dependency}, which a flat node_modules can't hold"
-            else
-              { key = dependency; }
-          ) (
-            (if lib.elem key shallow then [ ] else lockDependencies key)
-            ++ lib.optionals (lib.elem key optional) (lockOptionalDependencies key)
-          );
+          map
+            (
+              dependency:
+              if bunLock.packages ? "${key}/${dependency}" then
+                throw "${key} needs its own version of ${dependency}, which a flat node_modules can't hold"
+              else
+                { key = dependency; }
+            )
+            (
+              (if lib.elem key shallow then [ ] else lockDependencies key)
+              ++ lib.optionals (lib.elem key optional) (lockOptionalDependencies key)
+            );
       };
     in
     pkgs.linkFarm "node_modules" (
@@ -671,6 +672,7 @@ in
           talk.prompt = talkPrompt;
           mcpAncestors.roots = [ "~/Developer" ];
           rewind.silentCheckpoints = true;
+          webSearch.mode = "live";
           # Codex also installs the Rex skill in ~/.agents/skills.
           skills = [ "-${config.home.homeDirectory}/.agents/skills/rex" ];
           packages = [

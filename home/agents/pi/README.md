@@ -185,7 +185,7 @@ Pi caches labels in `~/.pi/agent/extensions/daybreak-catalog/model-catalog.json`
 
 #### Web search
 
-`web_run` is Codex's `web.run`. It calls the ChatGPT `codex/alpha/search` endpoint as the Codex CLI. Its commands are `search_query`, `image_query`, `open`, `click`, `find` and `screenshot`, which captures PDF pages. Source IDs such as `turn0search0` last for the session. Expand a call to list its sources.
+`web_run` is Codex's `web.run`. It calls the ChatGPT `codex/alpha/search` endpoint as the Codex CLI. Its commands are `search_query`, `image_query`, `open`, `click`, `find` and `screenshot`, which captures PDF pages. Source IDs such as `turn0search0` last for the session. Expand a call to read the text the model got from each source.
 
 Each request sends the previous and current user messages and up to 1,000 tokens of assistant text between them. In `openai-codex` sessions, the session model searches and its catalog `truncation_policy` caps output. In other sessions, `webSearch.model` searches and pi caps output at 50 KB. Pi retries server and network errors 4 times and rejects redirects.
 

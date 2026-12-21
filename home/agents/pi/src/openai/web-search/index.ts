@@ -2,7 +2,7 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 
 import { DEFAULT_MAX_BYTES } from "@earendil-works/pi-coding-agent";
-import { Text } from "@earendil-works/pi-tui";
+import { Text, type Component } from "@earendil-works/pi-tui";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 
@@ -20,7 +20,7 @@ import {
   DetailsSchema,
   escapeControl,
   renderCall,
-  renderSources,
+  renderResult as renderOutput,
   SearchResult,
   sources,
   type Details,
@@ -186,15 +186,16 @@ function renderResult(
     isError: boolean;
     keyHint(keybinding: "app.tools.expand", description: string): string;
   },
-): Text {
+): Component {
   if (context.isError) {
     const [first] = result.content;
 
     return new Text(theme.fg("error", escapeControl(first?.text ?? "Failed")), 0, 0);
   }
 
-  return renderSources(
+  return renderOutput(
     Value.Check(DetailsSchema, result.details) ? result.details : undefined,
+    result.content.find((part) => part.type === "text")?.text,
     expanded ? undefined : context.keyHint("app.tools.expand", "to expand"),
     theme,
   );
@@ -235,7 +236,7 @@ export function webSearch(pi: ExtensionAPI): void {
         }
 
         const { output, results } = await run(context, search, params, signal);
-        const details: Details = { sources: sources(results) };
+        const details: Details = { sources: sources(results), mode: search.config.mode };
 
         return { content: [{ type: "text", text: truncateText(output, search.budget) }], details };
       },
