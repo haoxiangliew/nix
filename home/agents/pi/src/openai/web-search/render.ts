@@ -150,8 +150,19 @@ interface Step {
 
 type Args = Record<string, unknown>;
 
+const JsonText = Type.String();
+
 function items<T extends TSchema>(args: Args, name: string, schema: T): Static<T>[] {
-  const value: unknown = args[name];
+  let value = args[name];
+
+  // Harnesses send commands missing from the schema as JSON text.
+  if (Value.Check(JsonText, value)) {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return [];
+    }
+  }
 
   return Array.isArray(value)
     ? value.filter((item): item is Static<T> => Value.Check(schema, item))
@@ -176,7 +187,6 @@ function queries(args: Args, name: string, verb: string): Step[] {
 function steps(args: Args): Step[] {
   return [
     ...queries(args, "search_query", "search"),
-    ...queries(args, "image_query", "images"),
     ...items(args, "open", Open).map(({ ref_id, lineno }) => ({
       verb: "open",
       target: shortUrl(ref_id),

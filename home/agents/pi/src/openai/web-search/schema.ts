@@ -3,8 +3,9 @@ import { Type, type TSchema } from "typebox";
 import { Value } from "typebox/value";
 
 // Ports codex-rs/codex-api/src/search.rs, ext/web-search/src/schema.rs and description.rs.
-// Leaves out literature_search_query. The search service rejects it per account with HTTP 403,
-// which fails every other command in the same call.
+// Leaves out literature_search_query, which the search service rejects with HTTP 403, and
+// image_query, which it rejects with HTTP 429 even after the retry delay. Either error fails the
+// whole call.
 
 const Count = (description: string) => Type.Integer({ minimum: 0, description });
 
@@ -77,7 +78,6 @@ const List = <T extends TSchema>(description: string, item: T) =>
 
 const commands = {
   search_query: List("Query the internet search engine for a given list of queries.", Query),
-  image_query: List("Query the image search engine for a given list of queries.", Query),
   open: List("Open pages by reference id or URL.", Open),
   click: List("Open links from previously opened pages.", Click),
   find: List("Find text patterns in pages.", Find),
@@ -101,18 +101,26 @@ const hidden: Record<string, TSchema> = {
 
 const COMMANDS = new Set([...Object.keys(commands), ...Object.keys(hidden)]);
 
+const JsonText = Type.String();
+
 // Pi already validated the advertised commands.
 export function parseCommands(params: Record<string, unknown>): Record<string, unknown> {
-  // Models still call it from older transcripts.
-  if (params["literature_search_query"] !== undefined) {
-    throw new Error("literature_search_query is unavailable. Use search_query instead.");
-  }
+  const parsed = Object.fromEntries(Object.entries(params).filter(([key]) => COMMANDS.has(key)));
 
   for (const [name, schema] of Object.entries(hidden)) {
-    const value = params[name];
+    let value = parsed[name];
 
     if (value === undefined) {
       continue;
+    }
+
+    // Harnesses send commands missing from the schema as JSON text.
+    if (Value.Check(JsonText, value)) {
+      try {
+        value = JSON.parse(value);
+      } catch {
+        // Value.Errors reports the text.
+      }
     }
 
     const [error] = Value.Errors(schema, value);
@@ -120,9 +128,11 @@ export function parseCommands(params: Record<string, unknown>): Record<string, u
     if (error !== undefined) {
       throw new Error(`${name}${error.instancePath.replaceAll("/", ".")}: ${error.message}`);
     }
+
+    parsed[name] = value;
   }
 
-  return Object.fromEntries(Object.entries(params).filter(([key]) => COMMANDS.has(key)));
+  return parsed;
 }
 
 // Models that get the full description. Others get the compact one.

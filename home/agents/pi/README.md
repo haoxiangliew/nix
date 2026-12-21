@@ -185,7 +185,20 @@ Pi caches labels in `~/.pi/agent/extensions/daybreak-catalog/model-catalog.json`
 
 #### Web search
 
-`web_run` is Codex's `web.run`. It calls the ChatGPT `codex/alpha/search` endpoint as the Codex CLI. Its commands are `search_query`, `image_query`, `open`, `click`, `find` and `screenshot`, which captures PDF pages. Source IDs such as `turn0search0` last for the session. Expand a call to read the text the model got from each source.
+`web_run` gives any model Codex's `web.run`. It calls the ChatGPT `codex/alpha/search` endpoint as the Codex CLI. One call can batch several commands.
+
+| Command           | Effect                                                                |
+| ----------------- | --------------------------------------------------------------------- |
+| `search_query`    | Search the web. Each query takes optional `recency` and `domains`.    |
+| `open`            | Open a source ID or URL, optionally at `lineno`.                      |
+| `click`           | Follow link `id` on an opened page.                                   |
+| `find`            | Find `pattern` on an opened page.                                     |
+| `screenshot`      | Capture page `pageno` of an opened PDF. The service returns no image. |
+| `response_length` | Set `short`, `medium` or `long` output.                               |
+
+Like Codex, pi also passes the unlisted `time`, `weather`, `finance` and `sports` commands. Pi leaves out Codex's `literature_search_query` and `image_query`. The service rejects them with HTTP 403 and 429, and either error fails the whole call.
+
+Source IDs such as `turn0search0` last for the session. Expand a call to read each source's text.
 
 Each request sends the previous and current user messages and up to 1,000 tokens of assistant text between them. In `openai-codex` sessions, the session model searches and its catalog `truncation_policy` caps output. In other sessions, `webSearch.model` searches and pi caps output at 50 KB. Pi retries server and network errors 4 times and rejects redirects.
 
