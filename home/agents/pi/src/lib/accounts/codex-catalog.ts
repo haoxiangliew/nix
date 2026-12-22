@@ -4,7 +4,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 
-import { errorMessage } from "../core/index.ts";
+import { refreshingValue, type RefreshEntry, type RefreshPolicy } from "../core/index.ts";
 import { chatgptClaim } from "./openai-token.ts";
 
 // Values are per account.
@@ -68,25 +68,22 @@ export interface CodexRequest {
   headers: Headers;
 }
 
-interface CatalogEntry {
-  startedAt: number;
-  refreshAt: number;
-  failed: boolean;
-  // The running refresh.
-  pending: CatalogEntry | undefined;
-  refreshError: Error | undefined;
-  models: Promise<CodexModels>;
-}
+const CATALOG_POLICY: RefreshPolicy<CodexModels> = {
+  name: "The openai-codex model catalog",
+  ttlMs: CATALOG_TTL_MS,
+  retryMs: CATALOG_RETRY_MS,
+  maxAgeMs: CATALOG_MAX_AGE_MS,
+};
 
 interface Shared {
-  entries: Map<string, CatalogEntry>;
+  entries: Map<string, RefreshEntry<CodexModels>>;
   version?: { startedAt: number; value: Promise<string> };
 }
 
 declare global {
   // Pi gives each extension its own module cache. /reload keeps globals, so rename this
   // when the entry format changes.
-  var piCodexCatalogV3: Shared | undefined;
+  var piCodexCatalogV4: Shared | undefined;
 }
 
 function accountId(token: string): string {
@@ -199,66 +196,12 @@ function codexVersion(shared: Shared): Promise<string> {
 }
 
 function sharedCatalog(): Shared {
-  return (globalThis.piCodexCatalogV3 ??= { entries: new Map() });
+  return (globalThis.piCodexCatalogV4 ??= { entries: new Map() });
 }
 
 // The latest Codex CLI release.
 export function codexClientVersion(): Promise<string> {
   return codexVersion(sharedCatalog());
-}
-
-function start(shared: Shared, { url, headers }: CodexRequest): CatalogEntry {
-  const models = (async () => download(url, headers, await codexVersion(shared)))();
-
-  const startedAt = Date.now();
-
-  const entry: CatalogEntry = {
-    startedAt,
-    refreshAt: startedAt + CATALOG_TTL_MS,
-    failed: false,
-    pending: undefined,
-    refreshError: undefined,
-    models,
-  };
-
-  // Callers get the error from models.
-  models.catch(() => {
-    entry.failed = true;
-  });
-
-  return entry;
-}
-
-// Without a running refresh, the last one failed and the next waits for CATALOG_RETRY_MS.
-function current(entry: CatalogEntry): Promise<CodexModels> {
-  const age = Date.now() - entry.startedAt;
-
-  if (age <= CATALOG_MAX_AGE_MS) {
-    return entry.models;
-  }
-
-  if (entry.pending !== undefined) {
-    return entry.pending.models;
-  }
-
-  throw new Error(
-    `The openai-codex model catalog is ${Math.round(age / 60_000)} minutes old and couldn't be refreshed: ${errorMessage(entry.refreshError)}`,
-    { cause: entry.refreshError },
-  );
-}
-
-function refresh(shared: Shared, request: CodexRequest, entry: CatalogEntry): void {
-  const next = start(shared, request);
-
-  entry.pending = next;
-  void next.models.then(
-    () => shared.entries.set(request.account, next),
-    (cause: unknown) => {
-      entry.pending = undefined;
-      entry.refreshAt = Date.now() + CATALOG_RETRY_MS;
-      entry.refreshError = cause instanceof Error ? cause : new Error(String(cause));
-    },
-  );
 }
 
 export async function codexAccount(ctx: ExtensionContext, model: Model<Api>): Promise<string> {
@@ -267,21 +210,9 @@ export async function codexAccount(ctx: ExtensionContext, model: Model<Api>): Pr
 
 export async function codexModels(ctx: ExtensionContext, model: Model<Api>): Promise<CodexModels> {
   const shared = sharedCatalog();
-  const request = await codexRequest(ctx, model, "models");
-  const entry = shared.entries.get(request.account);
-  const age = entry === undefined ? Infinity : Date.now() - entry.startedAt;
+  const { account, url, headers } = await codexRequest(ctx, model, "models");
 
-  if (entry === undefined || (entry.failed && age > CATALOG_RETRY_MS)) {
-    const fresh = start(shared, request);
-
-    shared.entries.set(request.account, fresh);
-
-    return fresh.models;
-  }
-
-  if (!entry.failed && entry.pending === undefined && Date.now() >= entry.refreshAt) {
-    refresh(shared, request, entry);
-  }
-
-  return current(entry);
+  return refreshingValue(shared.entries, account, CATALOG_POLICY, async () =>
+    download(url, headers, await codexVersion(shared)),
+  );
 }

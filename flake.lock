@@ -332,11 +332,11 @@
         "systems": "systems"
       },
       "locked": {
-        "lastModified": 1797878555,
-        "narHash": "sha256-+zrK/fqdHA3EbtfEm3zAaEDj5/phQLEBfR4IyBtAJSk=",
+        "lastModified": 1797900442,
+        "narHash": "sha256-MS3aw4UQtPSK85AXI+59ND6oyNSQL6DNlGU7KAcAvn8=",
         "owner": "numtide",
         "repo": "llm-agents.nix",
-        "rev": "86c0ce8bc3d8345db1760e63aabad4c3729db8fe",
+        "rev": "7d5bc99b10c70416faeb2003124c8c4defaee5f2",
         "type": "github"
       },
       "original": {
@@ -504,11 +504,11 @@
     "pstack": {
       "flake": false,
       "locked": {
-        "lastModified": 1797745542,
-        "narHash": "sha256-O73FB11nrMZ6r28NaeiHtgQQuaTsTK2KF097LHSzIpo=",
+        "lastModified": 1797901520,
+        "narHash": "sha256-dims44n1nvgGA4tgs+Kgv/dGGvTwlZHLnjN53Sr12XQ=",
         "owner": "cursor",
         "repo": "plugins",
-        "rev": "6e5454d3122958dd6a90e7299668a37cf2440ec3",
+        "rev": "8b0fbc14f93f77c8f7f882a9c9d0d493a857e922",
         "type": "github"
       },
       "original": {
@@ -524,10 +524,10 @@
         ]
       },
       "locked": {
-        "lastModified": 1797627953,
-        "narHash": "sha256-/86O/h8IqboZ6yY7YAqnEbWsnFx9L4wj4vID86+ePfE=",
+        "lastModified": 1797883982,
+        "narHash": "sha256-PMagWZLYoebw1nVbPOkaR0i7EnpnfqS8SmvKY4l23R4=",
         "type": "tarball",
-        "url": "https://pkgs.superlogical.com/rex/nix/preview/1.1.0-preview.1.tar.gz"
+        "url": "https://pkgs.superlogical.com/rex/nix/preview/1.1.0-preview.2.tar.gz"
       },
       "original": {
         "type": "tarball",

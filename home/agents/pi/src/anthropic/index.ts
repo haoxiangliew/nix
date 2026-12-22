@@ -5,9 +5,10 @@ import { fileURLToPath } from "node:url";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 
-import { awaitAbort, registerFetchWrapper } from "../lib/core/index.ts";
+import { awaitAbort, cached, registerFetchWrapper } from "../lib/core/index.ts";
 import { billingFetch } from "./billing-fetch.ts";
 import { catalogUpdates, oauthToken } from "./catalog/refresh.ts";
+import { fastSupport } from "./fast-support.ts";
 import { readClaudeIdentity, type ClaudeIdentity } from "./identity/identity.ts";
 import { assertBillingReady } from "./quota.ts";
 import {
@@ -71,16 +72,36 @@ function locateBinary(): string {
   );
 }
 
-async function locateCli(pi: ExtensionAPI): Promise<{ path: string; version: string }> {
-  const path = locateBinary();
-  const result = await pi.exec(path, ["--version"], { timeout: 5000 });
-  const version = /^(\d+\.\d+\.\d+)\b/m.exec(result.stdout)?.[1];
+declare global {
+  var anthropicCliVersions: Map<string, Promise<string>> | undefined;
+}
 
-  if (result.code !== 0 || version === undefined) {
+async function readCliVersion(path: string): Promise<string> {
+  const child = Bun.spawn([path, "--version"], {
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "ignore",
+    timeout: 5000,
+  });
+
+  const [code, stdout] = await Promise.all([child.exited, new Response(child.stdout).text()]);
+  const version = /^(\d+\.\d+\.\d+)\b/m.exec(stdout)?.[1];
+
+  if (code !== 0 || version === undefined) {
     throw new Error("Pi can't run the Claude Agent SDK's native binary. Request blocked.");
   }
 
-  return { path, version };
+  return version;
+}
+
+// Uses no session's pi, so fast/'s shared lookup keeps working after the session that set it ends.
+let binaryPath: string | undefined;
+
+async function locateCli(): Promise<{ path: string; version: string }> {
+  const path = (binaryPath ??= locateBinary());
+  const versions = (globalThis.anthropicCliVersions ??= new Map());
+
+  return { path, version: await cached(versions, path, () => readCliVersion(path)) };
 }
 
 export default function (pi: ExtensionAPI) {
@@ -96,7 +117,6 @@ export default function (pi: ExtensionAPI) {
   // Register the saved catalog before startup selection and --list-models.
   const catalogs = catalogUpdates(pi);
 
-  let cli: Promise<{ path: string; version: string }> | undefined;
   let session = newSession("");
 
   const identity = async (
@@ -105,15 +125,20 @@ export default function (pi: ExtensionAPI) {
     signal?: AbortSignal,
     owner = session,
   ): Promise<ClaudeIdentity> => {
-    cli ??= locateCli(pi).catch((cause: unknown) => {
-      cli = undefined;
-      throw cause;
-    });
-    const { path, version } = await awaitAbort(cli, signal);
+    const { path, version } = await awaitAbort(locateCli(), signal);
 
     return readClaudeIdentity(path, version, model, oauth, signal, (subscriptionType) =>
       assertBillingReady(subscriptionType, owner.quotaError),
     );
+  };
+
+  // The last loaded instance answers for every session, so bill the caller's session.
+  globalThis.anthropicFastLookup = async (ctx, model) => {
+    const id = ctx.sessionManager.getSessionId();
+    const owner = shared.sessions.get(id) ?? newSession(id);
+    const oauth = await oauthToken(ctx.modelRegistry, model);
+
+    return fastSupport(await identity(model.id, oauth, undefined, owner), oauth, model.id);
   };
 
   const discover = async (ctx: ExtensionContext) => {

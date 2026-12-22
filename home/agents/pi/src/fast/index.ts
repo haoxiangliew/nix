@@ -1,3 +1,4 @@
+import type { FastModeDisabledReason } from "@anthropic-ai/claude-agent-sdk";
 import type { Api, Model } from "@earendil-works/pi-ai";
 
 import {
@@ -30,14 +31,8 @@ import { speedSwitch, type SpeedSwitch } from "./speed-switch.ts";
 
 const Config = Type.Object(
   {
-    models: Type.Array(Type.String(), {
-      default: ["claude-fable-5-2", "claude-mythos-5-2", "claude-opus-5-5"],
-    }),
     beta: Type.String({ minLength: 1, default: "fast-mode-2026-02-01" }),
     costMultiplier: Type.Number({ minimum: 1, default: 2 }),
-    ultrafastModels: Type.Array(Type.String(), {
-      default: ["gpt-6.3-astra", "gpt-6.2-sol"],
-    }),
     ultrafastCostMultiplier: Type.Number({ minimum: 1, default: 6 }),
   },
   { additionalProperties: false, default: {} },
@@ -68,7 +63,7 @@ declare global {
 
 const Payload = Type.Object({ betas: Type.Optional(Type.Array(Type.String())) });
 
-// OpenAI may serve a different tier than the one requested.
+// Codex may serve a different tier than the one requested.
 const ResponseDone = Type.Object({
   type: Type.Union([
     Type.Literal("response.completed"),
@@ -78,7 +73,12 @@ const ResponseDone = Type.Object({
   response: Type.Object({ service_tier: Type.String() }),
 });
 
-// "anthropic" is Anthropic's fast mode. The others are OpenAI service tiers.
+const AnthropicSpeed = Type.Object({
+  type: Type.Literal("message_start"),
+  message: Type.Object({ usage: Type.Object({ speed: Type.String() }) }),
+});
+
+// "anthropic" is Anthropic's fast mode. The others are Codex service tiers.
 type Tier = "anthropic" | "priority" | "ultrafast";
 
 type Catalog = (ctx: ExtensionContext, model: Model<Api>) => Promise<CodexModels>;
@@ -111,6 +111,58 @@ interface Request {
   served?: string;
 }
 
+const anthropicNotes = new Map<string, string>();
+
+// "preference" means the organization turned fast mode off.
+const REASONS: Record<FastModeDisabledReason, string> = {
+  free: "paid plans only",
+  preference: "disabled by your organization",
+  extra_usage_disabled: "usage credits off",
+  network_error: "check failed",
+  unknown: "unavailable",
+  not_first_party: "not on this provider",
+  disabled_by_env: "disabled by environment",
+  model_not_allowed: "model not allowed",
+  sdk_opt_in_required: "not opted in",
+  pending: "still checking",
+};
+
+function unavailable(model: Model<Api> | undefined): string | undefined {
+  return model && anthropicNotes.get(modelKey(model));
+}
+
+function failureNote(model: Model<Api> | undefined): string {
+  return model?.provider === "anthropic" ? "Claude Code check failed" : "catalog failed";
+}
+
+function setNote(model: Model<Api>, note: string | undefined): void {
+  if (note === undefined) {
+    anthropicNotes.delete(modelKey(model));
+  } else {
+    anthropicNotes.set(modelKey(model), note);
+  }
+}
+
+async function anthropicTier(ctx: ExtensionContext, model: Model<Api>): Promise<Tier | undefined> {
+  if (!ctx.modelRegistry.isUsingOAuth(model)) {
+    setNote(model, "needs an OAuth login");
+
+    return undefined;
+  }
+
+  const lookup = globalThis.anthropicFastLookup;
+
+  if (lookup === undefined) {
+    throw new Error("Anthropic fast mode needs the anthropic/ extension, which isn't loaded.");
+  }
+
+  const { supported, reason } = await lookup(ctx, model);
+
+  setNote(model, reason && REASONS[reason]);
+
+  return supported ? "anthropic" : undefined;
+}
+
 const NEXT: Record<Speed, Speed> = { off: "fast", fast: "ultrafast", ultrafast: "off" };
 
 const PREVIOUS: Record<Speed, Speed> = { off: "ultrafast", fast: "off", ultrafast: "fast" };
@@ -134,7 +186,6 @@ function saveSpeed(model: Model<Api>, speed: Speed): void {
 async function tierFor(
   ctx: ExtensionContext,
   catalog: Catalog,
-  config: Config,
   speed: Speed,
 ): Promise<Tier | undefined> {
   const { model } = ctx;
@@ -144,13 +195,7 @@ async function tierFor(
   }
 
   if (model.provider === "anthropic") {
-    return config.models.includes(model.id) ? "anthropic" : undefined;
-  }
-
-  if (model.provider === "openai") {
-    return speed === "ultrafast" && config.ultrafastModels.includes(model.id)
-      ? "ultrafast"
-      : "priority";
+    return anthropicTier(ctx, model);
   }
 
   if (model.provider !== "openai-codex") {
@@ -170,11 +215,11 @@ function codexTier(entry: CodexModel | undefined, speed: Speed): Tier | undefine
   return tiers.has("priority") ? "priority" : undefined;
 }
 
-async function speedsFor(ctx: ExtensionContext, catalog: Catalog, config: Config): Promise<Speeds> {
+async function speedsFor(ctx: ExtensionContext, catalog: Catalog): Promise<Speeds> {
   return {
     off: undefined,
-    fast: await tierFor(ctx, catalog, config, "fast"),
-    ultrafast: await tierFor(ctx, catalog, config, "ultrafast"),
+    fast: await tierFor(ctx, catalog, "fast"),
+    ultrafast: await tierFor(ctx, catalog, "ultrafast"),
   };
 }
 
@@ -240,16 +285,6 @@ async function confirmSwitch(
   return false;
 }
 
-// Pi ignores usage.speed. Anthropic bills every successful fast request at the fast rate.
-function billedFast(message: AssistantMessage, config: Config): boolean {
-  return (
-    message.provider === "anthropic" &&
-    message.stopReason !== "error" &&
-    message.stopReason !== "aborted" &&
-    config.models.includes(message.responseModel ?? message.model)
-  );
-}
-
 function scaleCost(cost: Cost, multiplier: number): Cost {
   const input = cost.input * multiplier;
   const output = cost.output * multiplier;
@@ -270,7 +305,8 @@ function multiplierFor(message: AssistantMessage, request: Request): number | un
   const { config, tier, served } = request;
 
   if (tier === "anthropic") {
-    return billedFast(message, config) ? config.costMultiplier : undefined;
+    // Pi doesn't price usage.speed.
+    return served === "fast" ? config.costMultiplier : undefined;
   }
 
   // Codex always reports the default tier. Use the requested tier for pricing.
@@ -302,12 +338,19 @@ function optionLine(
   return `${cursor}${check}${label}${fallback}${badge}`;
 }
 
-function supportNote(theme: Theme, speeds: Speeds, failed: boolean): string {
+function supportNote(
+  theme: Theme,
+  speeds: Speeds,
+  failed: boolean,
+  model: Model<Api> | undefined,
+): string {
   if (failed) {
-    return theme.fg("error", " (catalog failed)");
+    return theme.fg("error", ` (${failureNote(model)})`);
   }
 
-  return speeds.fast === undefined ? theme.fg("warning", " (unsupported)") : "";
+  return speeds.fast === undefined
+    ? theme.fg("warning", ` (${unavailable(model) ?? "unsupported"})`)
+    : "";
 }
 
 function pickerFrame(
@@ -380,7 +423,7 @@ function pick(
 
     const container = pickerFrame(
       ctx,
-      supportNote(theme, speeds, failed),
+      supportNote(theme, speeds, failed, ctx.model),
       theme,
       list,
       keybindings,
@@ -458,13 +501,18 @@ async function choose(
   return openPicker();
 }
 
-function statusText(theme: Theme, speed: Speed, tier: Tier | undefined): string | undefined {
+function statusText(
+  theme: Theme,
+  speed: Speed,
+  tier: Tier | undefined,
+  reason: string | undefined,
+): string | undefined {
   if (speed === "off") {
     return undefined;
   }
 
   if (tier === undefined) {
-    return theme.fg("muted", `${speed} (unsupported model)`);
+    return theme.fg("muted", `${speed} (${reason ?? "unsupported model"})`);
   }
 
   if (tierLabel(tier) === speed) {
@@ -514,8 +562,18 @@ function handleRequests(
   });
 
   pi.on("provider_stream_event", async (event) => {
-    if (request !== undefined && Value.Check(ResponseDone, event.data)) {
-      request.served = event.data.response.service_tier;
+    const { data } = event;
+
+    if (request === undefined) {
+      return;
+    }
+
+    if (Value.Check(ResponseDone, data)) {
+      request.served = data.response.service_tier;
+    }
+
+    if (request.tier === "anthropic" && Value.Check(AnthropicSpeed, data)) {
+      request.served = data.message.usage.speed;
     }
   });
 
@@ -597,13 +655,13 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.registerFlag("fast", {
-    description: "Start in fast mode (supported Anthropic models, OpenAI)",
+    description: "Start in fast mode",
     type: "boolean",
     default: false,
   });
 
   pi.registerFlag("ultrafast", {
-    description: "Start in ultrafast mode (OpenAI, fast on Anthropic)",
+    description: "Start in ultrafast mode, or fast on models without it",
     type: "boolean",
     default: false,
   });
@@ -620,18 +678,18 @@ export default function (pi: ExtensionAPI) {
     let tier: Tier | undefined;
 
     try {
-      tier = await tierFor(ctx, catalog, settings, speed);
+      tier = await tierFor(ctx, catalog, speed);
     } catch (error) {
       // Pi reports the rethrown error. The status shows that this speed has no tier.
       if (update === updates) {
-        ctx.ui.setStatus("fast", theme.fg("error", `${speed} (catalog failed)`));
+        ctx.ui.setStatus("fast", theme.fg("error", `${speed} (${failureNote(ctx.model)})`));
       }
 
       throw error;
     }
 
     if (update === updates) {
-      ctx.ui.setStatus("fast", statusText(theme, speed, tier));
+      ctx.ui.setStatus("fast", statusText(theme, speed, tier, unavailable(ctx.model)));
     }
 
     return [settings, tier];
@@ -664,8 +722,8 @@ export default function (pi: ExtensionAPI) {
 
     // A catalog outage must not block switching off. The request reports the error.
     try {
-      from = known ? known.tier : await tierFor(ctx, catalog, settings, speedOf(model));
-      to = await tierFor(ctx, catalog, settings, speed);
+      from = known ? known.tier : await tierFor(ctx, catalog, speedOf(model));
+      to = await tierFor(ctx, catalog, speed);
     } catch {
       return undefined;
     }
@@ -726,8 +784,7 @@ export default function (pi: ExtensionAPI) {
       const choice = await choose(
         args.trim(),
         ctx,
-        () =>
-          pickWithCatalog(ctx, () => speedsFor(ctx, catalog, settings), current, savedSpeed(model)),
+        () => pickWithCatalog(ctx, () => speedsFor(ctx, catalog), current, savedSpeed(model)),
         current,
       );
 

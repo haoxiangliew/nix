@@ -14,4 +14,6 @@ export * from "./paths.ts";
 
 export * from "./promise.ts";
 
+export * from "./refresh.ts";
+
 export * from "./settings.ts";

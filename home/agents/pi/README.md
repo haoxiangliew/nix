@@ -64,24 +64,24 @@ The rules in `home/agents/default.nix` allow read-only tools, read-only commands
 
 After a denial, the agent follows the safer alternative or asks you to approve one retry. Errors, some requests outside the project and denials beyond `autoMode.maxDenials` open the permission dialog.
 
-| Key                                     | Default                                                          | Meaning                                                                  |
-| --------------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| `autoMode.models`                       | `["openai-codex/codex-auto-review", "openai/codex-auto-review"]` | Reviewer models as `provider/id`. The first one with credentials reviews |
-| `autoMode.reasoning`                    | `"low"`                                                          | Reasoning for the second stage                                           |
-| `autoMode.firstStage`                   | `true`                                                           | Run the one-word first stage                                             |
-| `autoMode.timeoutMs`                    | `30000`                                                          | Timeout for each model call, including its retries                       |
-| `autoMode.maxRetries`                   | `3`                                                              | Retries per model call after a transient error                           |
-| `autoMode.retryDelayMs`                 | `250`                                                            | Wait before the first retry                                              |
-| `autoMode.maxRetryDelayMs`              | `2000`                                                           | Longest wait between retries                                             |
-| `autoMode.maxDenials`                   | `3`                                                              | Denials in a row before further denials open the dialog                  |
-| `autoMode.environment`                  | `[]`                                                             | Organizations, domains, and services the reviewer trusts                 |
-| `autoMode.context.messageTokens`        | `5000`                                                           | Limit per user message                                                   |
-| `autoMode.context.toolCallTokens`       | `1000`                                                           | Limit per tool call                                                      |
-| `autoMode.context.threadTokens`         | `30000`                                                          | Review thread size before it starts over                                 |
-| `autoMode.investigation.maxCommands`    | `5`                                                              | Programs the assessment may run per review. `0` turns this off           |
-| `autoMode.investigation.timeoutMs`      | `10000`                                                          | Timeout per program                                                      |
-| `autoMode.investigation.totalTimeoutMs` | `60000`                                                          | Time for the whole second stage, checked before each model call          |
-| `autoMode.investigation.outputTokens`   | `2000`                                                           | Output kept per program                                                  |
+| Key                                     | Default                              | Meaning                                                                  |
+| --------------------------------------- | ------------------------------------ | ------------------------------------------------------------------------ |
+| `autoMode.models`                       | `["openai-codex/codex-auto-review"]` | Reviewer models as `provider/id`. The first one with credentials reviews |
+| `autoMode.reasoning`                    | `"low"`                              | Reasoning for the second stage                                           |
+| `autoMode.firstStage`                   | `true`                               | Run the one-word first stage                                             |
+| `autoMode.timeoutMs`                    | `30000`                              | Timeout for each model call, including its retries                       |
+| `autoMode.maxRetries`                   | `3`                                  | Retries per model call after a transient error                           |
+| `autoMode.retryDelayMs`                 | `250`                                | Wait before the first retry                                              |
+| `autoMode.maxRetryDelayMs`              | `2000`                               | Longest wait between retries                                             |
+| `autoMode.maxDenials`                   | `3`                                  | Denials in a row before further denials open the dialog                  |
+| `autoMode.environment`                  | `[]`                                 | Organizations, domains, and services the reviewer trusts                 |
+| `autoMode.context.messageTokens`        | `5000`                               | Limit per user message                                                   |
+| `autoMode.context.toolCallTokens`       | `1000`                               | Limit per tool call                                                      |
+| `autoMode.context.threadTokens`         | `30000`                              | Review thread size before it starts over                                 |
+| `autoMode.investigation.maxCommands`    | `5`                                  | Programs the assessment may run per review. `0` turns this off           |
+| `autoMode.investigation.timeoutMs`      | `10000`                              | Timeout per program                                                      |
+| `autoMode.investigation.totalTimeoutMs` | `60000`                              | Time for the whole second stage, checked before each model call          |
+| `autoMode.investigation.outputTokens`   | `2000`                               | Output kept per program                                                  |
 
 ### `compaction.ts`
 
@@ -102,25 +102,25 @@ Idle refresh and idle compaction require a known, finite, positive cache lifetim
 
 Run `/fast` to choose a speed. Enter applies it to this session. Ctrl+S saves the model default.
 
-| Command                 | Effect                                                    |
-| ----------------------- | --------------------------------------------------------- |
-| `/fast off`             | Use standard speed.                                       |
-| `/fast on`              | Use Anthropic fast mode or OpenAI priority.               |
-| `/fast ultrafast`       | Use OpenAI ultrafast on listed models and fast elsewhere. |
-| `--fast`, `--ultrafast` | Set the startup speed.                                    |
+| Command                 | Effect                                             |
+| ----------------------- | -------------------------------------------------- |
+| `/fast off`             | Use standard speed.                                |
+| `/fast on`              | Use Anthropic fast mode or Codex priority.         |
+| `/fast ultrafast`       | Use Codex ultrafast where offered, fast elsewhere. |
+| `--fast`, `--ultrafast` | Set the startup speed.                             |
 
 For large idle sessions, the picker compares switching now with compacting first. Estimates require a warm cache with a known, finite, positive lifetime.
 
 `openai-codex` offers only account tiers. It skips cost estimates and compaction offers.
 
-| Key                            | Default                                                        | Meaning                                       |
-| ------------------------------ | -------------------------------------------------------------- | --------------------------------------------- |
-| `fast.models`                  | `["claude-fable-5-2", "claude-mythos-5-2", "claude-opus-5-5"]` | Anthropic models that support fast mode       |
-| `fast.beta`                    | `"fast-mode-2026-02-01"`                                       | `anthropic-beta` header that enables it       |
-| `fast.costMultiplier`          | `2`                                                            | Price multiple for Anthropic fast replies     |
-| `fast.ultrafastModels`         | `["gpt-6.3-astra", "gpt-6.2-sol"]`                             | `openai` models that support ultrafast        |
-| `fast.ultrafastCostMultiplier` | `6`                                                            | Price multiple for ultrafast OpenAI replies   |
-| `fastMode`                     | `{}`                                                           | Speed by `provider/id`. Omit a model for off. |
+Anthropic fast mode requires an OAuth login. When a model or account can't use it, the status line says why, such as `fast (disabled by your organization)`.
+
+| Key                            | Default                  | Meaning                                       |
+| ------------------------------ | ------------------------ | --------------------------------------------- |
+| `fast.beta`                    | `"fast-mode-2026-02-01"` | `anthropic-beta` header that enables it       |
+| `fast.costMultiplier`          | `2`                      | Price multiple for Anthropic fast replies     |
+| `fast.ultrafastCostMultiplier` | `6`                      | Price multiple for ultrafast Codex replies    |
+| `fastMode`                     | `{}`                     | Speed by `provider/id`. Omit a model for off. |
 
 ### Pane tools
 
@@ -287,11 +287,11 @@ Use `[]` for the primary alone or `[{ "model": "provider/id", "thinking": "high"
 
 **Add adversary** tries the current mode's saved list, or the other mode's list if none is set. If no saved model is available, it uses these preferences:
 
-| Session provider         | Adversary preference                                       |
-| ------------------------ | ---------------------------------------------------------- |
-| `anthropic`              | Astra via Codex, then Astra via the OpenAI API             |
-| `openai`, `openai-codex` | Fable                                                      |
-| Other                    | Fable, then Astra via Codex, then Astra via the OpenAI API |
+| Session provider | Adversary preference        |
+| ---------------- | --------------------------- |
+| `anthropic`      | Astra via Codex             |
+| `openai-codex`   | Fable                       |
+| Other            | Fable, then Astra via Codex |
 
 The primary reviewer runs checks requested by skills. In auto mode, reviewer output cannot grant permissions or expand the review scope.
 

@@ -170,35 +170,44 @@ export function mockReply(reply: MockReply): Response {
   });
 }
 
-function probeEnvironment(origin: string, added: Readonly<Record<string, string>>) {
+const replacedVariables = [
+  // Callers pass pi's OAuth token and config directory.
+  "ANTHROPIC_API_KEY",
+  "ANTHROPIC_AUTH_TOKEN",
+  "CLAUDE_CODE_OAUTH_TOKEN",
+  "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
+  "CLAUDE_CONFIG_DIR",
+  // Custom headers may contain secrets.
+  "ANTHROPIC_CUSTOM_HEADERS",
+  "CLAUDE_CODE_USE_BEDROCK",
+  "CLAUDE_CODE_USE_VERTEX",
+  "CLAUDE_CODE_USE_FOUNDRY",
+  "CLAUDE_CODE_DEBUG_LOG_FILE",
+];
+
+// The local mock uses plain HTTP. Proxies must never receive the OAuth token.
+const proxyVariables = [
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "ALL_PROXY",
+  "http_proxy",
+  "https_proxy",
+  "all_proxy",
+];
+
+export function inheritedEnvironment(removed: readonly string[] = []) {
   const env = { ...Bun.env };
 
-  for (const name of [
-    // Callers pass pi's OAuth token and config directory.
-    "ANTHROPIC_API_KEY",
-    "ANTHROPIC_AUTH_TOKEN",
-    "CLAUDE_CODE_OAUTH_TOKEN",
-    "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
-    "CLAUDE_CONFIG_DIR",
-    // Custom headers may contain secrets.
-    "ANTHROPIC_CUSTOM_HEADERS",
-    "CLAUDE_CODE_USE_BEDROCK",
-    "CLAUDE_CODE_USE_VERTEX",
-    "CLAUDE_CODE_USE_FOUNDRY",
-    "CLAUDE_CODE_DEBUG_LOG_FILE",
-    // The local mock uses plain HTTP. Proxies must never receive the OAuth token.
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "ALL_PROXY",
-    "http_proxy",
-    "https_proxy",
-    "all_proxy",
-  ]) {
+  for (const name of [...replacedVariables, ...removed]) {
     delete env[name];
   }
 
+  return env;
+}
+
+function probeEnvironment(origin: string, added: Readonly<Record<string, string>>) {
   return {
-    ...env,
+    ...inheritedEnvironment(proxyVariables),
     ANTHROPIC_BASE_URL: origin,
     NO_PROXY: "127.0.0.1,localhost",
     no_proxy: "127.0.0.1,localhost",

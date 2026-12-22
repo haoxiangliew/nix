@@ -52,14 +52,10 @@ type FixLimits = Pick<Config, "maxFixPasses" | "maxAttemptsPerFinding">;
 
 const fable: Adversary = { model: "anthropic/claude-fable-5-2" };
 
-const astra: Adversary[] = [
-  { model: "openai-codex/gpt-6.3-astra" },
-  { model: "openai/gpt-6.3-astra" },
-];
+const astra: Adversary = { model: "openai-codex/gpt-6.3-astra" };
 
 const suggestions = new Map<string, Adversary[]>([
-  ["anthropic", astra],
-  ["openai", [fable]],
+  ["anthropic", [astra]],
   ["openai-codex", [fable]],
 ]);
 
@@ -176,7 +172,7 @@ async function pickSettings(
 
   let catalog = readCatalog();
   const name = catalog.get(primary) ?? primary;
-  const candidates = suggestions.get(provider) ?? [fable, ...astra];
+  const candidates = suggestions.get(provider) ?? [fable, astra];
   const presets = { review: config.reviewOnlyAdversaries, loop: config.adversaries };
 
   function initial(mode: Config["defaultMode"]) {

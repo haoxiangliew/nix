@@ -37,7 +37,7 @@ const Config = Type.Object(
   {
     models: Type.Array(Type.String({ pattern: "^[^/\\s]+/\\S+$" }), {
       minItems: 1,
-      default: ["openai-codex/codex-auto-review", "openai/codex-auto-review"],
+      default: ["openai-codex/codex-auto-review"],
     }),
     reasoning: Type.Enum(["minimal", "low", "medium", "high", "xhigh", "max"], { default: "low" }),
     firstStage: Type.Boolean({ default: true }),
