@@ -10,7 +10,7 @@ import {
   type OverlayOptions,
 } from "@earendil-works/pi-tui";
 
-// Prompt history must survive /reload, which loads this file again.
+// Keeps prompt history across /reload.
 declare global {
   var piPromptHistory: string[] | undefined;
 }
@@ -115,8 +115,15 @@ class MenuOverlayEditor extends CustomEditor {
 
   private slot(): number {
     return this.tui.children.findIndex(
-      (child) => child === this || (child instanceof Container && child.children.includes(this)),
+      (child) =>
+        this.isSameEditor(child) ||
+        (child instanceof Container && child.children.some((nested) => this.isSameEditor(nested))),
     );
+  }
+
+  // pi-better-background-tasks mounts a Proxy around the editor, so `===` fails.
+  private isSameEditor(component: Component): boolean {
+    return component instanceof MenuOverlayEditor && component.placement === this.placement;
   }
 
   private rowsBelow(width: number, editorRows: number, menuRows: number): number | undefined {
