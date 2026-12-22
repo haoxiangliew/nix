@@ -48,6 +48,7 @@ class MenuOverlayEditor extends CustomEditor {
   private bottomBorder = "";
   private menu: string[] = [];
   private handle: OverlayHandle | undefined;
+  private measuring = false;
   private readonly placement = {
     anchor: "bottom-left",
     width: "100%",
@@ -75,6 +76,12 @@ class MenuOverlayEditor extends CustomEditor {
   override render(width: number): string[] {
     const lines = super.render(width);
     const end = lines.lastIndexOf(this.bottomBorder) + 1;
+
+    // The background task list renders the editor, so measuring it here would recurse.
+    if (this.measuring) {
+      return lines.slice(0, end);
+    }
+
     const menu = [this.borderColor("─".repeat(width)), ...lines.slice(end)];
 
     const below = this.isShowingAutocomplete()
@@ -136,13 +143,19 @@ class MenuOverlayEditor extends CustomEditor {
     const rows = (children: Component[]) =>
       children.reduce((total, child) => total + child.render(width).length, 0);
 
-    const below = rows(this.tui.children.slice(slot + 1));
-    const above = rows(this.tui.children.slice(0, slot));
+    this.measuring = true;
 
-    const fillsScreen = above + editorRows + below >= this.tui.terminal.rows;
-    const menuFits = menuRows + editorRows + below <= this.tui.terminal.rows;
+    try {
+      const below = rows(this.tui.children.slice(slot + 1));
+      const above = rows(this.tui.children.slice(0, slot));
 
-    return fillsScreen && menuFits ? below : undefined;
+      const fillsScreen = above + editorRows + below >= this.tui.terminal.rows;
+      const menuFits = menuRows + editorRows + below <= this.tui.terminal.rows;
+
+      return fillsScreen && menuFits ? below : undefined;
+    } finally {
+      this.measuring = false;
+    }
   }
 }
 
