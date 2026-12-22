@@ -175,7 +175,7 @@ In trusted projects, pi loads `.mcp.json` files between the configured root and 
 
 ### `menu-overlay.ts`
 
-Opens the autocomplete menu above the prompt, which prevents lag in long sessions with `clearOnShrink`. In fullscreen mode, short sessions and short panes, the menu opens below the prompt.
+Opens the autocomplete menu above the prompt once the transcript fills the screen. Requires `tuiMode = "regular"`.
 
 ### `openai/`
 

@@ -43,7 +43,7 @@ function sessionPrompts(ctx: ExtensionContext): string[] {
     .flatMap((message) => (message.role === "user" ? [contentText(message.content, "")] : []));
 }
 
-// With `clearOnShrink`, pi reprints the whole transcript when an inline menu shrinks.
+// Pi leaves blank rows below the footer when an inline menu shrinks.
 class MenuOverlayEditor extends CustomEditor {
   private bottomBorder = "";
   private menu: string[] = [];
