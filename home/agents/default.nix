@@ -271,6 +271,22 @@ let
     trap - EXIT
   '';
 
+  prunePiServerReleases = pkgs.writeShellApplication {
+    name = "prune-pi-server-releases";
+    runtimeInputs = [
+      pkgs.gzip
+      pkgs.unixtools.ps
+    ];
+    text = ''
+      keep="$(gzip -dc ${backgroundTasks}/node_modules/pi-better-server/runtime-artifacts/*.build.gz && ps -axww -o command=)"
+      for release in "$1"/managed-runtime/releases/*; do
+        [[ -d $release && $keep != *"''${release##*/}"* ]] || continue
+        chmod -R u+w "$release"
+        rm -rf "$release"
+      done
+    '';
+  };
+
   talkPrompt = "Suggest changes without making them. Read files and run only commands that do not create, edit or delete files.";
 
   integrationAgents = {
@@ -361,6 +377,10 @@ in
                 || warnEcho "Couldn't upgrade pi-better-server"
             fi
           '';
+        activation.prunePiServerReleases = lib.hm.dag.entryAfter [ "upgradePiBetterServer" ] ''
+          run ${lib.getExe prunePiServerReleases} ${lib.escapeShellArg config.programs.pi-coding-agent.configDir} \
+            || warnEcho "Couldn't remove old pi-better-server releases"
+        '';
         activation.orderPiPackages = lib.hm.dag.entryAfter [ "piCodingAgentMutableSettings" ] ''
           run ${orderPiPackages} ${lib.escapeShellArg "${config.programs.pi-coding-agent.configDir}/settings.json"} "''${oldGenPath-}"
         '';
