@@ -735,6 +735,7 @@ in
           "anthropic" = ./pi/src/anthropic;
           "statusline.ts" = ./pi/src/statusline.ts;
           "skill-mention.ts" = ./pi/src/skill-mention.ts;
+          "menu-overlay.ts" = ./pi/src/menu-overlay.ts;
           "attention.ts" = ./pi/src/attention.ts;
           "herdr" = ./pi/src/herdr;
           "rex" = ./pi/src/rex;

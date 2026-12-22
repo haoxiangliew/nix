@@ -173,6 +173,10 @@ In trusted projects, pi loads `.mcp.json` files between the configured root and 
 | -------------------- | ------- | ------------------------------------------------------------- |
 | `mcpAncestors.roots` | `[]`    | Use the nearest configured ancestor of the session directory. |
 
+### `menu-overlay.ts`
+
+Opens the autocomplete menu above the prompt, which prevents lag in long sessions with `clearOnShrink`. In fullscreen mode, short sessions and short panes, the menu opens below the prompt.
+
 ### `openai/`
 
 Both features need `/login openai-codex`.
