@@ -10,8 +10,8 @@
     "taze": "taze"
   },
   "dependencies": {
-    "@anthropic-ai/claude-agent-sdk": "0.3.354",
-    "@gotgenes/pi-permission-system": "55.0.0",
+    "@anthropic-ai/claude-agent-sdk": "0.3.357",
+    "@gotgenes/pi-permission-system": "58.0.0",
     "@gotgenes/pi-subagents": "27.0.0",
     "iced-x86": "1.22.0"
   },
@@ -23,8 +23,8 @@
     "oxfmt": "0.84.0",
     "oxlint": "1.99.0",
     "oxlint-tsgolint": "7.1.2000",
-    "pi-better-background-tasks": "0.27.3",
-    "taze": "21.3.0",
-    "typebox": "1.4.11"
+    "pi-better-background-tasks": "0.27.4",
+    "taze": "21.4.0",
+    "typebox": "1.4.12"
   }
 }
