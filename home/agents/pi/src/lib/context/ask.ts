@@ -1,8 +1,10 @@
 import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { Static, TSchema } from "typebox";
 
 import { contentText } from "@earendil-works/pi-ai";
 import { convertToLlm, serializeConversation } from "@earendil-works/pi-coding-agent";
+import { Value } from "typebox/value";
 
 import { errorMessage } from "../core/index.ts";
 import { recordUsage } from "./cache-refresh.ts";
@@ -19,6 +21,17 @@ export type AskSession = (
 // Don't send the conversation to a new model before the user does.
 export function wroteReply(model: Model<Api> | undefined, reply: AssistantMessage): boolean {
   return model?.provider === reply.provider && model.id === reply.model;
+}
+
+export function parseJsonReply<T extends TSchema>(schema: T, reply: string): Static<T> {
+  // Some models wrap the JSON in a code fence.
+  const value: unknown = JSON.parse(/\{.*\}/s.exec(reply)?.[0] ?? reply);
+
+  if (!Value.Check(schema, value)) {
+    throw new Error("the reply doesn't match the requested JSON schema");
+  }
+
+  return value;
 }
 
 function recentConversation(ctx: ExtensionContext): string {

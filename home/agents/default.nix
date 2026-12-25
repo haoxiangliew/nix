@@ -202,6 +202,8 @@ let
       cd ${inputs.codex}/codex-rs
       cp prompts/templates/guardian/{policy,policy_template}.md $out
       cp ext/web-search/web_run{,_compact}_description.md $out
+      sed -n '/^const PROMPT_PREFIX: /,/^"#;$/p' context-fragments/src/recap_prompt.rs \
+        | sed '1s/^.*r#"//; $d' > $out/recap.md
       # The patch needs a final newline.
       { cat ${codexPromptSuggestion}; echo; } > $out/prompt_suggestion.md
     '';

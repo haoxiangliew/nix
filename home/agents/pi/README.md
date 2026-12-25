@@ -25,7 +25,7 @@ The build fails if an update breaks a patch in `patches/`.
   - A fuzzy model name, such as `sonnet`, picks the newest match.
 - `pi-review.patch` runs [pi-review](https://github.com/earendil-works/pi-review)'s `/review` through `review/`.
 - `pi-permission-system.patch` lets `auto-mode.ts` allow requests outside the project.
-- `codex-prompts.patch` adapts [Codex](https://github.com/openai/codex)'s auto-review policy, web search descriptions and prompt suggestions. `nix flake update codex` fetches the latest, except the suggestion prompt, which `default.nix` pins.
+- `codex-prompts.patch` adapts [Codex](https://github.com/openai/codex)'s prompts. `nix flake update codex` updates all but the pinned suggestion prompt.
 - `mcp-spill.js` saves oversized MCP replies to disk and reports the path in the error.
 
 ## Extensions
@@ -257,7 +257,7 @@ statusline.segments = [
 
 ### `recap.ts`
 
-Shows a short recap above the editor when pi is idle. Run `/recap` to show it now. Each recap costs one model request and stays out of the session.
+Shows a recap when pi is idle. Run `/recap` to show it now. Each recap costs one model request.
 
 | Key             | Default | Meaning                                                  |
 | --------------- | ------- | -------------------------------------------------------- |

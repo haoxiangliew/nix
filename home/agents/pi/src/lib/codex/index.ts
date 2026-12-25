@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 type Prompt =
   | "policy_template"
   | "prompt_suggestion"
+  | "recap"
   | "web_run_compact_description"
   | "web_run_description";
 

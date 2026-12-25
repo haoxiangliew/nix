@@ -3,10 +3,11 @@ import type { SubagentsService } from "@gotgenes/pi-subagents";
 
 import { stripTerminalSequences, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { getSubagentsService } from "@gotgenes/pi-subagents";
-import { Type } from "typebox";
+import { Type, type Static } from "typebox";
 
 import { currentWork } from "./lib/agents/index.ts";
-import { lastReplyEntry, sessionAsker, wroteReply } from "./lib/context/index.ts";
+import { codexPrompt } from "./lib/codex/index.ts";
+import { lastReplyEntry, parseJsonReply, sessionAsker, wroteReply } from "./lib/context/index.ts";
 import { errorMessage, loadOrReport } from "./lib/core/index.ts";
 
 const Config = Type.Object(
@@ -20,24 +21,44 @@ const MIN_REPLIES = 3;
 
 const PENDING_CHECK_MS = 60_000;
 
-const MAX_CHARACTERS = 400;
+// The prompt states the same limits.
+const MAX_SUMMARY_CHARACTERS = 700;
 
-const PROMPT = `The user stepped away from this session. Write a recap that they will read when they return. Start with the goal and the current state. If a question or plan is waiting for them, name it. Otherwise give the next action, if any. Leave out root causes and minor tasks. Use one or two short sentences of plain text, at most 300 characters. Do not use headings, lists or Markdown.`;
+const MAX_NEXT_CHARACTERS = 200;
 
-function plain(text: string): string {
+const PROMPT = codexPrompt("recap");
+
+const Recap = Type.Object({
+  summary: Type.String({ minLength: 1 }),
+  next_action: Type.Union([Type.String(), Type.Null()]),
+});
+
+type Recap = Static<typeof Recap>;
+
+function plain(text: string, limit: number): string {
   const line = stripTerminalSequences(text)
     .replaceAll(/[\p{Cc}\s]+/gu, " ")
     .trim();
 
-  return line.length > MAX_CHARACTERS ? `${line.slice(0, MAX_CHARACTERS - 1).trimEnd()}…` : line;
+  return line.length > limit ? `${line.slice(0, limit - 1).trimEnd()}…` : line;
 }
 
-function show(ctx: ExtensionContext, text: string) {
-  ctx.ui.setWidget(NAME, (_tui, theme) => ({
-    render: (width: number) =>
-      wrapTextWithAnsi(`${theme.fg("accent", "Recap")} ${theme.fg("muted", text)}`, width),
-    invalidate: () => undefined,
-  }));
+function show(ctx: ExtensionContext, { summary, next_action: next }: Recap) {
+  ctx.ui.setWidget(NAME, (_tui, theme) => {
+    const line = (label: string, text: string, limit: number) =>
+      `${theme.fg("accent", label)} ${theme.fg("muted", plain(text, limit))}`;
+
+    const lines = [line("Recap", summary, MAX_SUMMARY_CHARACTERS)];
+
+    if (next) {
+      lines.push(line("Next", next, MAX_NEXT_CHARACTERS));
+    }
+
+    return {
+      render: (width: number) => lines.flatMap((text) => wrapTextWithAnsi(text, width)),
+      invalidate: () => undefined,
+    };
+  });
 }
 
 export default function recap(pi: ExtensionAPI) {
@@ -47,7 +68,7 @@ export default function recap(pi: ExtensionAPI) {
 
   let writing: AbortController | undefined;
 
-  let written: { replyId: string; text: string } | undefined;
+  let written: { replyId: string; recap: Recap } | undefined;
 
   let subagents: SubagentsService | undefined;
 
@@ -73,18 +94,16 @@ export default function recap(pi: ExtensionAPI) {
 
     writing = undefined;
 
-    const text = "failure" in result ? "" : plain(result.text);
+    try {
+      if ("failure" in result) {
+        throw new Error(result.failure);
+      }
 
-    if (text) {
-      written = { replyId, text };
-      show(ctx, text);
-
-      return;
+      written = { replyId, recap: parseJsonReply(Recap, result.text) };
+      show(ctx, written.recap);
+    } catch (error) {
+      ctx.ui.notify(`Recap failed: ${errorMessage(error)}`, "warning");
     }
-
-    const failure = "failure" in result ? result.failure : "the model returned no text";
-
-    ctx.ui.notify(`Recap failed: ${failure}`, "warning");
   }
 
   function clear(ctx: ExtensionContext) {
@@ -158,7 +177,7 @@ export default function recap(pi: ExtensionAPI) {
       }
 
       if (written?.replyId === last.id) {
-        show(ctx, written.text);
+        show(ctx, written.recap);
 
         return;
       }

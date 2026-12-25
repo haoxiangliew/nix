@@ -45,6 +45,11 @@
 @@ -5,0 +6,2 @@
 +
 +Return only JSON matching this schema: {"type":"object","properties":{"suggestion":{"type":["string","null"]}},"required":["suggestion"],"additionalProperties":false}.
+--- a/recap.md
++++ b/recap.md
+@@ -11 +11 @@
+-Conversation:
++Return only JSON matching this schema: {"type":"object","properties":{"summary":{"type":"string","minLength":1,"maxLength":700},"next_action":{"type":["string","null"],"maxLength":200}},"required":["summary","next_action"],"additionalProperties":false}.
 --- a/web_run_compact_description.md
 +++ b/web_run_compact_description.md
 @@ -19,4 +19,4 @@

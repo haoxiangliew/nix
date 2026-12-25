@@ -8,7 +8,7 @@ import { Value } from "typebox/value";
 
 import { currentWork } from "./lib/agents/index.ts";
 import { codexPrompt } from "./lib/codex/index.ts";
-import { lastReplyEntry, sessionAsker, wroteReply } from "./lib/context/index.ts";
+import { lastReplyEntry, parseJsonReply, sessionAsker, wroteReply } from "./lib/context/index.ts";
 import { errorMessage, loadOrReport } from "./lib/core/index.ts";
 
 const Config = Type.Object(
@@ -33,18 +33,13 @@ const Reply = Type.Object({ suggestion: Type.Union([Type.String(), Type.Null()])
 const ReviewStatus = Type.Object({ state: Type.String() });
 
 function parseSuggestion(reply: string): string | null {
-  // Some models wrap the JSON in a code fence.
-  const value: unknown = JSON.parse(/\{.*\}/s.exec(reply)?.[0] ?? reply);
+  const { suggestion } = parseJsonReply(Reply, reply);
 
-  if (!Value.Check(Reply, value)) {
-    throw new Error("the reply is not a JSON object with a suggestion");
-  }
-
-  if (value.suggestion === null) {
+  if (suggestion === null) {
     return null;
   }
 
-  const text = value.suggestion.trim();
+  const text = suggestion.trim();
 
   if (text === "" || text.length > MAX_CHARACTERS || /[\p{Cc}\u2028\u2029]/u.test(text)) {
     throw new Error(`the suggestion is not one line of 1 to ${MAX_CHARACTERS} characters`);
