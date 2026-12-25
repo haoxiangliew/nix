@@ -97,10 +97,6 @@ export default function promptSuggestion(pi: ExtensionAPI) {
     pending = undefined;
 
     if ("failure" in reply) {
-      if (signal.aborted) {
-        return;
-      }
-
       throw new Error(reply.failure);
     }
 
