@@ -33,6 +33,9 @@ const SEGMENTS = [...SESSION, ...USAGE] as const;
 
 const MAX_LINES = 2;
 
+// A new message resets the token counts. The lines must not rejoin when that happens.
+const REJOIN_MARGIN = 12;
+
 const Config = Type.Object(
   {
     segments: Type.Array(Type.Array(Type.Enum(SEGMENTS), { uniqueItems: true }), {
@@ -67,11 +70,16 @@ function wrapParts(parts: string[], separator: string, width: number): string[] 
   return lines.map((line) => truncateToWidth(line, width));
 }
 
-function wrapGroups(groups: string[][], separator: string, width: number): string[] {
+function wrapGroups(
+  groups: string[][],
+  margin: number,
+  separator: string,
+  width: number,
+): string[] {
   const lines = groups.flatMap((group) => group.join(separator) || []);
-  const fits = (line: string) => visibleWidth(line) <= width;
+  const joins = visibleWidth(lines.join(separator)) + margin <= width;
 
-  return !fits(lines.join(separator)) && lines.every(fits)
+  return !joins && lines.every((line) => visibleWidth(line) <= width)
     ? lines
     : wrapParts(groups.flat(), separator, width);
 }
@@ -345,6 +353,7 @@ export default function (pi: ExtensionAPI) {
       requestRender = () => tui.requestRender();
 
       const unsubscribe = footerData.onBranchChange(requestRender);
+      let previous = { width: 0, lines: 0 };
 
       return {
         dispose() {
@@ -389,10 +398,12 @@ export default function (pi: ExtensionAPI) {
             group.flatMap((segment) => pieces[segment]()).filter((part) => part !== undefined),
           );
 
-          return [
-            ...wrapGroups(groups, separator, width),
-            ...wrapParts(otherStatuses(statuses), separator, width),
-          ];
+          const margin = previous.width === width && previous.lines > 1 ? REJOIN_MARGIN : 0;
+          const lines = wrapGroups(groups, margin, separator, width);
+
+          previous = { width, lines: lines.length };
+
+          return [...lines, ...wrapParts(otherStatuses(statuses), separator, width)];
         },
       };
     });
