@@ -189,6 +189,12 @@ let
       "state.ts" = ./pi/src/review/state.ts;
     };
 
+  # Codex removed this prompt in https://github.com/openai/codex/pull/48621.
+  codexPromptSuggestion = pkgs.fetchurl {
+    url = "https://raw.githubusercontent.com/openai/codex/6743672ad7be1956e7875b22111eeeb8c05f2802/codex-rs/tui/assets/prompt_suggestion.txt";
+    hash = "sha256-NyiHA5Po2XdvmD2wCxtL6glLVB1WR4gH0gT35lAjL04=";
+  };
+
   codexPrompts = pkgs.applyPatches {
     name = "codex-prompts";
     src = pkgs.runCommand "codex-prompts-source" { } ''
@@ -196,6 +202,8 @@ let
       cd ${inputs.codex}/codex-rs
       cp prompts/templates/guardian/{policy,policy_template}.md $out
       cp ext/web-search/web_run{,_compact}_description.md $out
+      # The patch needs a final newline.
+      { cat ${codexPromptSuggestion}; echo; } > $out/prompt_suggestion.md
     '';
     patches = [ ./pi/patches/codex-prompts.patch ];
     postPatch = ''
@@ -775,13 +783,14 @@ in
           "anthropic" = ./pi/src/anthropic;
           "statusline.ts" = ./pi/src/statusline.ts;
           "skill-mention.ts" = ./pi/src/skill-mention.ts;
-          "menu-overlay.ts" = ./pi/src/menu-overlay.ts;
+          "editor.ts" = ./pi/src/editor.ts;
           "attention.ts" = ./pi/src/attention.ts;
           "herdr" = ./pi/src/herdr;
           "rex" = ./pi/src/rex;
           "auto-mode.ts" = ./pi/src/auto-mode.ts;
           "compaction.ts" = ./pi/src/compaction.ts;
           "recap.ts" = ./pi/src/recap.ts;
+          "prompt-suggestion.ts" = ./pi/src/prompt-suggestion.ts;
           "mcp-ancestors.ts" = ./pi/src/mcp-ancestors.ts;
           "review" = review;
           "node_modules" = nodeModules {

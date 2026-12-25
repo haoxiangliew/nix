@@ -25,7 +25,7 @@ The build fails if an update breaks a patch in `patches/`.
   - A fuzzy model name, such as `sonnet`, picks the newest match.
 - `pi-review.patch` runs [pi-review](https://github.com/earendil-works/pi-review)'s `/review` through `review/`.
 - `pi-permission-system.patch` lets `auto-mode.ts` allow requests outside the project.
-- `codex-prompts.patch` adapts [Codex](https://github.com/openai/codex)'s auto-review policy and web search descriptions. `nix flake update codex` fetches the latest.
+- `codex-prompts.patch` adapts [Codex](https://github.com/openai/codex)'s auto-review policy, web search descriptions and prompt suggestions. `nix flake update codex` fetches the latest, except the suggestion prompt, which `default.nix` pins.
 - `mcp-spill.js` saves oversized MCP replies to disk and reports the path in the error.
 
 ## Extensions
@@ -99,6 +99,10 @@ Idle refresh and idle compaction require a known, finite, positive cache lifetim
 | `summaryFork.idle.minTokens`   | `150000` | Minimum context size for idle actions and `/fast` estimates                            |
 | `summaryFork.idle.warmMinutes` | `240`    | Minutes to refresh an idle cache. `0` disables refreshes.                              |
 | `summaryFork.idle.compact`     | `true`   | Compact after refreshes stop or on resume after expiry. `false` lets the cache expire. |
+
+### `editor.ts`
+
+The prompt editor. With `tuiMode = "regular"`, the autocomplete menu opens above the prompt once the transcript fills the screen.
 
 ### `fast/`
 
@@ -175,10 +179,6 @@ In trusted projects, pi loads `.mcp.json` files between the configured root and 
 | -------------------- | ------- | ------------------------------------------------------------- |
 | `mcpAncestors.roots` | `[]`    | Use the nearest configured ancestor of the session directory. |
 
-### `menu-overlay.ts`
-
-Opens the autocomplete menu above the prompt once the transcript fills the screen. Requires `tuiMode = "regular"`.
-
 ### `openai/`
 
 Both features need `/login openai-codex`.
@@ -216,6 +216,19 @@ Each request sends the previous and current user messages and up to 1,000 tokens
 | `webSearch.searchContextSize` | none              | `low`, `medium` or `high`                              |
 | `webSearch.allowedDomains`    | none              | Domains to search. `[]` allows none                    |
 
+### `prompt-suggestion.ts`
+
+Suggests your next message in the empty prompt. Each suggestion costs one model request.
+
+| Key          | Action                 |
+| ------------ | ---------------------- |
+| Tab or Right | Accept without sending |
+| Esc          | Dismiss                |
+
+| Key                        | Default | Meaning                            |
+| -------------------------- | ------- | ---------------------------------- |
+| `promptSuggestion.enabled` | `true`  | Suggest a message after each reply |
+
 ### `prompt-sections.ts`
 
 Load this extension last in `packages` to preserve the cached system prompt when other extensions add instructions.
@@ -227,6 +240,8 @@ Use `$name` anywhere in a prompt to load a skill. `/skill:name` works only at th
 ### `statusline.ts`
 
 The first footer line shows the selected segments. The second shows other extension statuses. Invalid settings restore pi's default footer.
+
+On narrow terminals, pi shortens or hides segments to fit.
 
 - Omit `talk`, `autoMode` or `fast` to hide its status. `cvp` shows the Anthropic catalog badge. `daybreak` shows the Daybreak program.
 - `tokens` counts input `↑` and output `↓` since your last message. `~` marks estimated output.

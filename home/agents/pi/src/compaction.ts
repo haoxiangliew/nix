@@ -249,7 +249,7 @@ Summary of that exploration:
 `;
 
 // The fork keeps the session's tools, unlike pi's summarizer.
-const NO_TOOLS = "Do not call any tools. Reply with only the summary.";
+const NO_TOOLS = "Do not call any tools. Reply with only the requested text.";
 
 function userMessage(text: string): AgentMessage {
   return { role: "user", content: [{ type: "text", text }], timestamp: Date.now() };

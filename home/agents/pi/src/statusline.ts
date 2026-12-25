@@ -9,7 +9,8 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 
 import { estimateTokens } from "@earendil-works/pi-coding-agent";
-import { truncateToWidth } from "@earendil-works/pi-tui";
+import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { basename } from "node:path";
 import { Type, type Static } from "typebox";
 
 import { trackPlans, type PlanTracker } from "./lib/accounts/index.ts";
@@ -44,6 +45,33 @@ type Segment = (typeof SEGMENTS)[number];
 const SEGMENT_STATUSES = new Set(["talk", "auto-mode", "fast", "cvp", "daybreak"]);
 
 type Config = Static<typeof Config>;
+
+type Parts = (string | undefined)[];
+
+function collapse(
+  shown: Map<Segment, Parts>,
+  shorter: [Segment, Parts][],
+  separator: string,
+  width: number,
+): string {
+  const line = () =>
+    [...shown.values()]
+      .flat()
+      .filter((part) => part !== undefined)
+      .join(separator);
+
+  for (const [segment, parts] of shorter) {
+    if (visibleWidth(line()) <= width) {
+      break;
+    }
+
+    if (shown.has(segment)) {
+      shown.set(segment, parts);
+    }
+  }
+
+  return line();
+}
 
 interface Speed {
   ttftMs?: number;
@@ -327,7 +355,12 @@ export default function (pi: ExtensionAPI) {
           const tint = (color: Parameters<Theme["fg"]>[0], text: string | undefined) =>
             text && theme.fg(color, text);
 
-          const pieces: Record<Segment, () => (string | undefined)[]> = {
+          const branch = footerData.getGitBranch();
+          const branchLabel = branch === null ? "" : theme.fg("muted", ` (${branch})`);
+          const cwd = tildify(ctx.cwd);
+          const folder = basename(cwd) || cwd;
+
+          const pieces: Record<Segment, () => Parts> = {
             talk: () => [statuses.get("talk")],
             autoMode: () => [tint("warning", statuses.get("auto-mode"))],
             model: () => [ctx.model && theme.fg("accent", modelKey(ctx.model))],
@@ -336,13 +369,7 @@ export default function (pi: ExtensionAPI) {
             cvp: () => [statuses.get("cvp")],
             daybreak: () => [statuses.get("daybreak")],
             tokens: () => [tint("muted", formatTotals(totals()))],
-            cwd: () => {
-              const branch = footerData.getGitBranch();
-
-              return [
-                tildify(ctx.cwd) + (branch === null ? "" : theme.fg("muted", ` (${branch})`)),
-              ];
-            },
+            cwd: () => [cwd + branchLabel],
             context: () => {
               const usage = ctx.getContextUsage();
 
@@ -354,11 +381,23 @@ export default function (pi: ExtensionAPI) {
 
           const separator = theme.fg("dim", " · ");
 
-          const parts = segments
-            .flatMap((segment) => pieces[segment]())
-            .filter((part) => part !== undefined);
+          const shorter: [Segment, Parts][] = [
+            ["speed", []],
+            ["tokens", []],
+            ["model", [ctx.model && theme.fg("accent", ctx.model.id)]],
+            ["cwd", [folder + branchLabel]],
+            ["cwd", [folder]],
+            ["cvp", []],
+            ["daybreak", []],
+            ["cost", []],
+          ];
 
-          const lines = [parts.join(separator), otherStatuses(statuses).join(separator)];
+          const shown = new Map(segments.map((segment) => [segment, pieces[segment]()]));
+
+          const lines = [
+            collapse(shown, shorter, separator, width),
+            otherStatuses(statuses).join(separator),
+          ];
 
           return lines.flatMap((line) => (line === "" ? [] : [truncateToWidth(line, width)]));
         },

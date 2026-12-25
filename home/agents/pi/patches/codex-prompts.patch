@@ -40,6 +40,11 @@
 +- The coding-agent is not sandboxed. A static permission policy allows actions which it can prove safe. The others are sent to you for review.
 +- If you have the `run` tool, it can only run commands which the coding-agent may run without review.
  
+--- a/prompt_suggestion.md
++++ b/prompt_suggestion.md
+@@ -5,0 +6,2 @@
++
++Return only JSON matching this schema: {"type":"object","properties":{"suggestion":{"type":["string","null"]}},"required":["suggestion"],"additionalProperties":false}.
 --- a/web_run_compact_description.md
 +++ b/web_run_compact_description.md
 @@ -19,4 +19,4 @@

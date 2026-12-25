@@ -1,21 +1,12 @@
-import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { SubagentsService } from "@gotgenes/pi-subagents";
 
-import { contentText } from "@earendil-works/pi-ai";
-import { convertToLlm, serializeConversation } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { getSubagentsService } from "@gotgenes/pi-subagents";
 import { Type } from "typebox";
 
 import { currentWork } from "./lib/agents/index.ts";
-import {
-  askWarm,
-  lastReplyEntry,
-  recordUsage,
-  replyFailure,
-  type Forked,
-} from "./lib/context/index.ts";
+import { lastReplyEntry, sessionAsker, wroteReply } from "./lib/context/index.ts";
 import { errorMessage, loadOrReport } from "./lib/core/index.ts";
 
 const Config = Type.Object(
@@ -31,8 +22,6 @@ const PENDING_CHECK_MS = 60_000;
 
 const MAX_CHARACTERS = 400;
 
-const COLD_CHARACTERS = 40_000;
-
 const PROMPT = `The user stepped away from this session. Write a recap that they will read when they return. Start with the goal and the current state. If a question or plan is waiting for them, name it. Otherwise give the next action, if any. Leave out root causes and minor tasks. Use one or two short sentences of plain text, at most 300 characters. Do not use headings, lists or Markdown.`;
 
 function plain(text: string): string {
@@ -41,18 +30,6 @@ function plain(text: string): string {
     .trim();
 
   return line.length > MAX_CHARACTERS ? `${line.slice(0, MAX_CHARACTERS - 1).trimEnd()}…` : line;
-}
-
-function recentConversation(ctx: ExtensionContext): string {
-  const { messages } = ctx.sessionManager.buildSessionProjection();
-  const conversation = messages.filter((message) => message.role !== "system");
-
-  return serializeConversation(convertToLlm(conversation)).slice(-COLD_CHARACTERS);
-}
-
-// Don't send the conversation to a new model before the user does.
-function wroteReply(model: Model<Api> | undefined, reply: AssistantMessage): boolean {
-  return model?.provider === reply.provider && model.id === reply.model;
 }
 
 function show(ctx: ExtensionContext, text: string) {
@@ -64,6 +41,8 @@ function show(ctx: ExtensionContext, text: string) {
 }
 
 export default function recap(pi: ExtensionAPI) {
+  const ask = sessionAsker(pi, NAME);
+
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   let writing: AbortController | undefined;
@@ -71,47 +50,6 @@ export default function recap(pi: ExtensionAPI) {
   let written: { replyId: string; text: string } | undefined;
 
   let subagents: SubagentsService | undefined;
-
-  let closed = false;
-
-  async function askCold(ctx: ExtensionContext, signal: AbortSignal): Promise<Forked> {
-    const { model } = ctx;
-
-    if (!model) {
-      return { failure: "no model is selected" };
-    }
-
-    const text = `<conversation>\n${recentConversation(ctx)}\n</conversation>\n\n${PROMPT}`;
-    const level = pi.getThinkingLevel();
-
-    const reply = await ctx.modelRegistry
-      .streamSimple(
-        model,
-        { messages: [{ role: "user", content: [{ type: "text", text }], timestamp: Date.now() }] },
-        { signal, reasoning: level === "off" ? undefined : level },
-      )
-      .result();
-
-    if (!closed) {
-      recordUsage(pi, NAME, model, reply.usage);
-    }
-
-    const failure = replyFailure(reply);
-
-    if (failure !== undefined) {
-      return { failure };
-    }
-
-    return { text: contentText(reply.content, ""), usage: reply.usage, dropped: 0 };
-  }
-
-  async function ask(ctx: ExtensionContext, signal: AbortSignal): Promise<Forked> {
-    try {
-      return (await askWarm(pi, ctx, PROMPT, signal)) ?? (await askCold(ctx, signal));
-    } catch (error) {
-      return { failure: errorMessage(error) };
-    }
-  }
 
   function stop() {
     clearTimeout(timer);
@@ -127,7 +65,7 @@ export default function recap(pi: ExtensionAPI) {
 
     writing = controller;
 
-    const result = await ask(ctx, controller.signal);
+    const result = await ask(ctx, PROMPT, controller.signal);
 
     if (writing !== controller) {
       return;
@@ -206,10 +144,7 @@ export default function recap(pi: ExtensionAPI) {
   pi.on("agent_start", (_event, ctx) => clear(ctx));
   pi.on("session_tree", (_event, ctx) => clear(ctx));
   pi.on("model_select", stop);
-  pi.on("session_shutdown", () => {
-    stop();
-    closed = true;
-  });
+  pi.on("session_shutdown", stop);
 
   pi.registerCommand("recap", {
     description: "Show a short recap of this session",
