@@ -10,7 +10,6 @@ import type {
 
 import { estimateTokens } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { basename } from "node:path";
 import { Type, type Static } from "typebox";
 
 import { trackPlans, type PlanTracker } from "./lib/accounts/index.ts";
@@ -41,36 +40,28 @@ const Config = Type.Object(
 
 type Segment = (typeof SEGMENTS)[number];
 
-// Omitting a segment must also hide its status on the second line.
+// Omitting a segment must also hide its status.
 const SEGMENT_STATUSES = new Set(["talk", "auto-mode", "fast", "cvp", "daybreak"]);
 
 type Config = Static<typeof Config>;
 
-type Parts = (string | undefined)[];
+const MAX_LINES = 2;
 
-function collapse(
-  shown: Map<Segment, Parts>,
-  shorter: [Segment, Parts][],
-  separator: string,
-  width: number,
-): string {
-  const line = () =>
-    [...shown.values()]
-      .flat()
-      .filter((part) => part !== undefined)
-      .join(separator);
+function wrapParts(parts: string[], separator: string, width: number): string[] {
+  const lines: string[] = [];
 
-  for (const [segment, parts] of shorter) {
-    if (visibleWidth(line()) <= width) {
-      break;
-    }
+  for (const part of parts) {
+    const line = lines.at(-1);
+    const joined = line === undefined ? part : line + separator + part;
 
-    if (shown.has(segment)) {
-      shown.set(segment, parts);
+    if (line === undefined || (visibleWidth(joined) > width && lines.length < MAX_LINES)) {
+      lines.push(part);
+    } else {
+      lines[lines.length - 1] = joined;
     }
   }
 
-  return line();
+  return lines.map((line) => truncateToWidth(line, width));
 }
 
 interface Speed {
@@ -355,12 +346,7 @@ export default function (pi: ExtensionAPI) {
           const tint = (color: Parameters<Theme["fg"]>[0], text: string | undefined) =>
             text && theme.fg(color, text);
 
-          const branch = footerData.getGitBranch();
-          const branchLabel = branch === null ? "" : theme.fg("muted", ` (${branch})`);
-          const cwd = tildify(ctx.cwd);
-          const folder = basename(cwd) || cwd;
-
-          const pieces: Record<Segment, () => Parts> = {
+          const pieces: Record<Segment, () => (string | undefined)[]> = {
             talk: () => [statuses.get("talk")],
             autoMode: () => [tint("warning", statuses.get("auto-mode"))],
             model: () => [ctx.model && theme.fg("accent", modelKey(ctx.model))],
@@ -369,7 +355,13 @@ export default function (pi: ExtensionAPI) {
             cvp: () => [statuses.get("cvp")],
             daybreak: () => [statuses.get("daybreak")],
             tokens: () => [tint("muted", formatTotals(totals()))],
-            cwd: () => [cwd + branchLabel],
+            cwd: () => {
+              const branch = footerData.getGitBranch();
+
+              return [
+                tildify(ctx.cwd) + (branch === null ? "" : theme.fg("muted", ` (${branch})`)),
+              ];
+            },
             context: () => {
               const usage = ctx.getContextUsage();
 
@@ -381,25 +373,13 @@ export default function (pi: ExtensionAPI) {
 
           const separator = theme.fg("dim", " · ");
 
-          const shorter: [Segment, Parts][] = [
-            ["speed", []],
-            ["tokens", []],
-            ["model", [ctx.model && theme.fg("accent", ctx.model.id)]],
-            ["cwd", [folder + branchLabel]],
-            ["cwd", [folder]],
-            ["cvp", []],
-            ["daybreak", []],
-            ["cost", []],
-          ];
+          const parts = segments
+            .flatMap((segment) => pieces[segment]())
+            .filter((part) => part !== undefined);
 
-          const shown = new Map(segments.map((segment) => [segment, pieces[segment]()]));
-
-          const lines = [
-            collapse(shown, shorter, separator, width),
-            otherStatuses(statuses).join(separator),
-          ];
-
-          return lines.flatMap((line) => (line === "" ? [] : [truncateToWidth(line, width)]));
+          return [parts, otherStatuses(statuses)].flatMap((group) =>
+            wrapParts(group, separator, width),
+          );
         },
       };
     });

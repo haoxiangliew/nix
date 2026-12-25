@@ -239,9 +239,7 @@ Use `$name` anywhere in a prompt to load a skill. `/skill:name` works only at th
 
 ### `statusline.ts`
 
-The first footer line shows the selected segments. The second shows other extension statuses. Invalid settings restore pi's default footer.
-
-On narrow terminals, pi shortens or hides segments to fit.
+The footer shows the selected segments, then other extension statuses. Invalid settings restore pi's default footer.
 
 - Omit `talk`, `autoMode` or `fast` to hide its status. `cvp` shows the Anthropic catalog badge. `daybreak` shows the Daybreak program.
 - `tokens` counts input `↑` and output `↓` since your last message. `~` marks estimated output.
