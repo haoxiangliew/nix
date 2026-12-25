@@ -246,9 +246,14 @@ The footer shows the selected segments, then other extension statuses. Invalid s
 - `cost` shows session cost and plan. Pi reads the Codex plan from its login token and the Claude plan from its Anthropic login. Unknown plans keep their original names.
 - After `/login`, select a model to refresh the plan. `(sub)` means the plan is pending or unavailable. Offline mode skips the lookup. Errors show a warning.
 
-| Key                   | Default                  | Meaning                                                                                                                                            |
-| --------------------- | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `statusline.segments` | all, in the order listed | Segments to show, in order. Any of `talk`, `autoMode`, `model`, `thinking`, `fast`, `cvp`, `daybreak`, `cwd`, `context`, `cost`, `tokens`, `speed` |
+`statusline.segments` takes up to two groups, which split into separate lines on narrow terminals. Default:
+
+```nix
+statusline.segments = [
+  [ "talk" "autoMode" "model" "thinking" "fast" "cvp" "daybreak" "cwd" ]
+  [ "context" "cost" "tokens" "speed" ]
+];
+```
 
 ### `recap.ts`
 

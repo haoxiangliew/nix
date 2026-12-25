@@ -16,7 +16,7 @@ import { trackPlans, type PlanTracker } from "./lib/accounts/index.ts";
 import { cacheRefreshCost, formatTokens } from "./lib/context/index.ts";
 import { offline, tildify, loadOrReport, modelKey } from "./lib/core/index.ts";
 
-const SEGMENTS = [
+const SESSION = [
   "talk",
   "autoMode",
   "model",
@@ -25,15 +25,20 @@ const SEGMENTS = [
   "cvp",
   "daybreak",
   "cwd",
-  "context",
-  "cost",
-  "tokens",
-  "speed",
 ] as const;
+
+const USAGE = ["context", "cost", "tokens", "speed"] as const;
+
+const SEGMENTS = [...SESSION, ...USAGE] as const;
+
+const MAX_LINES = 2;
 
 const Config = Type.Object(
   {
-    segments: Type.Array(Type.Enum(SEGMENTS), { uniqueItems: true, default: [...SEGMENTS] }),
+    segments: Type.Array(Type.Array(Type.Enum(SEGMENTS), { uniqueItems: true }), {
+      maxItems: MAX_LINES,
+      default: [[...SESSION], [...USAGE]],
+    }),
   },
   { additionalProperties: false, default: {} },
 );
@@ -44,8 +49,6 @@ type Segment = (typeof SEGMENTS)[number];
 const SEGMENT_STATUSES = new Set(["talk", "auto-mode", "fast", "cvp", "daybreak"]);
 
 type Config = Static<typeof Config>;
-
-const MAX_LINES = 2;
 
 function wrapParts(parts: string[], separator: string, width: number): string[] {
   const lines: string[] = [];
@@ -62,6 +65,15 @@ function wrapParts(parts: string[], separator: string, width: number): string[] 
   }
 
   return lines.map((line) => truncateToWidth(line, width));
+}
+
+function wrapGroups(groups: string[][], separator: string, width: number): string[] {
+  const lines = groups.flatMap((group) => group.join(separator) || []);
+  const fits = (line: string) => visibleWidth(line) <= width;
+
+  return !fits(lines.join(separator)) && lines.every(fits)
+    ? lines
+    : wrapParts(groups.flat(), separator, width);
 }
 
 interface Speed {
@@ -326,7 +338,7 @@ export default function (pi: ExtensionAPI) {
 
     const { segments } = config;
 
-    showsCost = segments.includes("cost");
+    showsCost = segments.flat().includes("cost");
     loadPlan(ctx);
 
     ctx.ui.setFooter((tui, theme, footerData) => {
@@ -373,13 +385,14 @@ export default function (pi: ExtensionAPI) {
 
           const separator = theme.fg("dim", " · ");
 
-          const parts = segments
-            .flatMap((segment) => pieces[segment]())
-            .filter((part) => part !== undefined);
-
-          return [parts, otherStatuses(statuses)].flatMap((group) =>
-            wrapParts(group, separator, width),
+          const groups = segments.map((group) =>
+            group.flatMap((segment) => pieces[segment]()).filter((part) => part !== undefined),
           );
+
+          return [
+            ...wrapGroups(groups, separator, width),
+            ...wrapParts(otherStatuses(statuses), separator, width),
+          ];
         },
       };
     });
