@@ -13,7 +13,7 @@ import { truncateToWidth } from "@earendil-works/pi-tui";
 import { Type, type Static } from "typebox";
 
 import { trackPlans, type PlanTracker } from "./lib/accounts/index.ts";
-import { cacheRefreshCost } from "./lib/context/index.ts";
+import { cacheRefreshCost, formatTokens } from "./lib/context/index.ts";
 import { offline, tildify, loadOrReport, modelKey } from "./lib/core/index.ts";
 
 const SEGMENTS = [
@@ -77,18 +77,6 @@ function otherStatuses(statuses: ReadonlyMap<string, string>): string[] {
     .filter(([key]) => !SEGMENT_STATUSES.has(key))
     .toSorted(([a], [b]) => a.localeCompare(b))
     .flatMap(([, text]) => sanitizeStatus(text) || []);
-}
-
-function formatTokens(tokens: number): string {
-  if (tokens >= 1_000_000) {
-    return `${(tokens / 1_000_000).toFixed(1)}M`;
-  }
-
-  if (tokens >= 1_000) {
-    return `${Math.round(tokens / 1_000)}k`;
-  }
-
-  return `${tokens}`;
 }
 
 function contextColor(percent: number | null): "muted" | "warning" | "error" {

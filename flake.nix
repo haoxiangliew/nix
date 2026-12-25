@@ -44,6 +44,10 @@
       url = "github:earendil-works/pi-review";
       flake = false;
     };
+    codex = {
+      url = "github:openai/codex";
+      flake = false;
+    };
     anthropic-skills = {
       url = "github:anthropics/skills";
       flake = false;

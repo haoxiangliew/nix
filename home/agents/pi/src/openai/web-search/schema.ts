@@ -1,6 +1,7 @@
-import { readFileSync } from "node:fs";
 import { Type, type TSchema } from "typebox";
 import { Value } from "typebox/value";
+
+import { codexPrompt } from "../../lib/codex/index.ts";
 
 // Ports codex-rs/codex-api/src/search.rs, ext/web-search/src/schema.rs and description.rs.
 // Leaves out literature_search_query, which the search service rejects with HTTP 403, and
@@ -147,12 +148,8 @@ const STANDARD_PROMPT_MODELS = [
   "gpt-6.1-terra",
 ];
 
-function markdown(name: string): string {
-  return readFileSync(new URL(name, import.meta.url), "utf8");
-}
-
 export function toolDescription(modelId: string | undefined): string {
   return STANDARD_PROMPT_MODELS.some((name) => modelId?.includes(name) === true)
-    ? markdown("./web_run_description.md")
-    : markdown("./web_run_compact_description.md");
+    ? codexPrompt("web_run_description")
+    : codexPrompt("web_run_compact_description");
 }

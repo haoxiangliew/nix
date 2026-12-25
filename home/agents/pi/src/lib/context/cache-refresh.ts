@@ -1,7 +1,5 @@
-// Extensions cannot add pi usage entries. The status line counts refresh costs separately.
-
 import type { Api, Model, Usage } from "@earendil-works/pi-ai";
-import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, SessionEntry } from "@earendil-works/pi-coding-agent";
 
 import { getPromptCacheTtlMs } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
@@ -17,6 +15,12 @@ export interface CacheRefresh {
 const Costed = Type.Object({
   usage: Type.Object({ cost: Type.Object({ total: Type.Number() }) }),
 });
+
+export function recordUsage(pi: ExtensionAPI, kind: string, model: Model<Api>, usage: Usage): void {
+  if (usage.totalTokens > 0) {
+    pi.appendUsage({ kind, provider: model.provider, model: model.id, usage });
+  }
+}
 
 type MessageEntry = Extract<SessionEntry, { type: "message" }>;
 

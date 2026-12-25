@@ -87,6 +87,22 @@
         "type": "github"
       }
     },
+    "codex": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1798162679,
+        "narHash": "sha256-EP095lsLoWSrkvb74N4aaGsInWxObwbMOJwfvI8zlHk=",
+        "owner": "openai",
+        "repo": "codex",
+        "rev": "f8cc658d4616a071489aa0d2d67a04b57cb20412",
+        "type": "github"
+      },
+      "original": {
+        "owner": "openai",
+        "repo": "codex",
+        "type": "github"
+      }
+    },
     "crane": {
       "locked": {
         "lastModified": 1794962885,
@@ -538,6 +554,7 @@
       "inputs": {
         "anthropic-skills": "anthropic-skills",
         "awake": "awake",
+        "codex": "codex",
         "darwin": "darwin",
         "determinate": "determinate",
         "helix": "helix",

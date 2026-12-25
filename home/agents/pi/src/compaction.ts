@@ -7,9 +7,11 @@ import type {
   InputEvent,
   SessionBeforeCompactEvent,
   SessionBeforeTreeEvent,
+  SessionCompactEvent,
   SessionEntry,
   TurnEndEvent,
 } from "@earendil-works/pi-coding-agent";
+import type { SubagentsService } from "@gotgenes/pi-subagents";
 
 import {
   CACHE_WARMING_MAX_IDLE_AGE_MS,
@@ -27,6 +29,8 @@ import {
   prepareBranchEntries,
   sessionEntryToContextMessages,
 } from "@earendil-works/pi-coding-agent";
+import { Text } from "@earendil-works/pi-tui";
+import { getSubagentsService } from "@gotgenes/pi-subagents";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 
@@ -35,24 +39,57 @@ import {
   CACHE_REFRESH,
   cacheAge,
   expiringCacheTtlMs,
+  formatActiveState,
+  formatTokens,
   lastReply,
-  type CacheRefresh,
+  lastReplyEntry,
+  loadedSkills,
   entriesSince,
   messageTokens,
   RECORDED_REQUEST,
   RecordedQuery,
+  recordUsage,
+  replyFailure,
   SUMMARY_FORK_KEY,
   SummaryFork,
+  WARM_REQUEST,
+  type AskWarm,
+  type CacheRefresh,
+  type Forked,
   type Idle,
   type Recorded,
 } from "./lib/context/index.ts";
-import { errorMessage, loadOrReport, modelKey, piSettings } from "./lib/core/index.ts";
+import {
+  awaitAbort,
+  errorMessage,
+  loadOrReport,
+  modelKey,
+  oneLine,
+  piSettings,
+} from "./lib/core/index.ts";
 
 type AgentMessage = ContextWithSystemEvent["messages"][number];
 
 const NAME = "compaction";
 
 const RUN_START_GRACE_MS = 10_000;
+
+const EARLY_TOKENS = 40_000;
+
+const EARLY_WINDOW_SHARE = 0.1;
+
+const MAX_EARLY_TAIL_SHARE = 0.25;
+
+const NOTE = "compaction-note";
+
+const Note = Type.Object({ text: Type.String() });
+
+type Note = Static<typeof Note>;
+
+// Pi redraws the chat after the session_compact and session_tree handlers.
+const REDRAW_MS = 250;
+
+const MAX_REASON = 80;
 
 const HEAD_ROLES = new Set<string>(["system", "compactionSummary", "branchSummary"]);
 
@@ -117,7 +154,27 @@ interface IdleRun {
   timer?: ReturnType<typeof setTimeout>;
 }
 
-type Forked = { text: string; usage: Usage } | { failure: string };
+interface EarlySummary {
+  readonly model: Model<Api>;
+  readonly coveredId: string;
+  readonly controller: AbortController;
+  readonly forked: Promise<Forked>;
+  usage?: Usage;
+}
+
+type Written =
+  | { text: string; usage: Usage; note: string; coveredId?: string }
+  | { failure: string };
+
+interface Settings {
+  cfg: SummaryFork;
+  model: Model<Api>;
+}
+
+interface FittedFork {
+  input: ForkInput;
+  fitted: ReturnType<typeof fitWindow>;
+}
 
 const USER_CONSTRAINTS = `- Quote still-applicable user requirements, corrections, and prohibitions verbatim, including those preserved in earlier summaries. Keep their scope and exceptions. Replace superseded instructions with the user's corrections.
 - Retain relevant preferences.
@@ -154,7 +211,9 @@ ${USER_CONSTRAINTS}
 - [Any data, examples, or references needed to continue]
 - [Or "(none)" if not applicable]
 
-Keep each section concise. Preserve exact file paths, function names, and error messages.`;
+Keep each section concise. Preserve exact file paths, function names, and error messages.
+
+Keep decisions and facts from an earlier summary that still apply. Leave out its file lists and <active-state> block. Current ones are added after yours.`;
 
 const BRANCH_SUMMARY_PROMPT = `Create a structured summary of this conversation branch for context when returning later.
 
@@ -362,20 +421,8 @@ function withoutUnboundThinking(
   });
 }
 
-function forkFailure(reply: AssistantMessage): string | undefined {
-  if (reply.stopReason === "error" || reply.stopReason === "aborted") {
-    return reply.errorMessage ?? reply.stopReason;
-  }
-
-  if (reply.stopReason === "length") {
-    return "the summary hit the output cap";
-  }
-
-  if (reply.content.some((block) => block.type === "toolCall")) {
-    return "the fork tried to call a tool";
-  }
-
-  return undefined;
+function missedCache({ input, cacheRead, cacheWrite }: Usage): boolean {
+  return cacheRead < input + cacheWrite;
 }
 
 // A refresh saves nothing if it rewrites the cache.
@@ -384,9 +431,7 @@ function refreshFailure(reply: AssistantMessage): string | undefined {
     return reply.errorMessage ?? reply.stopReason;
   }
 
-  const { input, cacheRead, cacheWrite } = reply.usage;
-
-  return cacheRead < input + cacheWrite
+  return missedCache(reply.usage)
     ? `it read only ${cacheShare(reply.usage)} of its input from the cache`
     : undefined;
 }
@@ -469,16 +514,81 @@ function fitWindow(
   };
 }
 
+function entryIndex(entries: SessionEntry[], id: string | undefined): number {
+  return entries.findIndex((entry) => entry.id === id);
+}
+
+function summaryStart(entries: SessionEntry[]): number {
+  return Math.max(0, entryIndex(entries, getLatestCompactionEntry(entries)?.firstKeptEntryId));
+}
+
 // Pi skips context edits in its session projection. Those edits can move the cut point.
 function compactionSpan(ctx: ExtensionContext, entries: SessionEntry[], model: Model<Api>) {
-  const keptId = getLatestCompactionEntry(entries)?.firstKeptEntryId;
-  const keptIndex = entries.findIndex((entry) => entry.id === keptId);
-  const start = Math.max(0, keptIndex);
+  const start = summaryStart(entries);
   const { keepRecentTokens } = piSettings(ctx).getCompactionSettings(model);
   const cut = findCutPoint(entries, start, entries.length, keepRecentTokens).firstKeptEntryIndex;
   const kept = entries[cut];
 
-  return cut > start && kept ? { start, cut, keptId: kept.id } : undefined;
+  return cut > start && kept ? { start, keptId: kept.id } : undefined;
+}
+
+function firstKept(entries: SessionEntry[], keptId: string, coveredId: string | undefined): string {
+  if (coveredId === undefined) {
+    return keptId;
+  }
+
+  const uncovered = entryIndex(entries, coveredId) + 1;
+
+  return entryIndex(entries, keptId) > uncovered ? entries[uncovered]!.id : keptId;
+}
+
+function compactionTrigger(ctx: ExtensionContext, { cfg, model }: Settings): number | undefined {
+  if (model.contextWindow <= 0) {
+    return undefined;
+  }
+
+  const { enabled, reserveTokens } = piSettings(ctx).getCompactionSettings(model);
+  const own = cfg.compactAt * model.contextWindow;
+  const pis = model.contextWindow - reserveTokens;
+
+  return enabled && pis > 0 ? Math.min(own, pis) : own;
+}
+
+function isLocal(model: Model<Api>): boolean {
+  const host = URL.parse(model.baseUrl)?.hostname ?? "";
+
+  return ["localhost", "0.0.0.0", "[::1]"].includes(host) || host.startsWith("127.");
+}
+
+function editsBefore(since: SessionEntry[]): boolean {
+  const ids = new Set(since.map((entry) => entry.id));
+
+  return since.some((entry) => entry.type === "context_edit" && !ids.has(entry.targetId));
+}
+
+function shortReason(text: string): string {
+  return oneLine(/"message":\s*"([^"]+)"/.exec(text)?.[1] ?? text, MAX_REASON);
+}
+
+function forkNote(
+  parts: (string | undefined)[],
+  { usage, dropped }: Exclude<Forked, { failure: string }>,
+): string {
+  return [
+    ...parts,
+    dropped > 0 ? `${dropped} oldest messages left out` : undefined,
+    `${cacheShare(usage)} cached`,
+  ]
+    .filter((part) => part !== undefined)
+    .join(" · ");
+}
+
+function tellFork(ctx: ExtensionContext, { usage, dropped }: Exclude<Forked, { failure: string }>) {
+  if (dropped > 0) {
+    ctx.ui.notify(`Summary fork dropped the ${dropped} oldest messages to fit`, "warning");
+  }
+
+  ctx.ui.notify(`Summary fork read ${cacheShare(usage)} of its input from the cache`, "info");
 }
 
 // Pi omits the system prompt from the session.
@@ -553,7 +663,7 @@ function withPreviousFiles(fileOps: FileOperations, entries: SessionEntry[]): Fi
   return { read, written: new Set(fileOps.written), edited };
 }
 
-function active(ctx: ExtensionContext): { cfg: SummaryFork; model: Model<Api> } | undefined {
+function active(ctx: ExtensionContext): Settings | undefined {
   const cfg = loadOrReport(ctx, NAME, SUMMARY_FORK_KEY, SummaryFork);
 
   return cfg && ctx.model ? { cfg, model: ctx.model } : undefined;
@@ -641,6 +751,8 @@ export default function compaction(pi: ExtensionAPI) {
 
   let failedThisRun = false;
 
+  let failedReplyId: string | undefined;
+
   let idle: IdleRun | undefined;
 
   let refreshes = 0;
@@ -652,6 +764,17 @@ export default function compaction(pi: ExtensionAPI) {
   let held: { until?: number } | undefined;
 
   let uncount: (() => void) | undefined;
+
+  let early: EarlySummary | undefined;
+
+  // Also blocks another attempt until the next compaction.
+  let earlyLost: string | undefined;
+
+  let pendingNote: string | undefined;
+
+  let closed = false;
+
+  let subagents: SubagentsService | undefined;
 
   function heldPrompts(): number {
     return held !== undefined && (held.until === undefined || Date.now() < held.until) ? 1 : 0;
@@ -742,25 +865,24 @@ export default function compaction(pi: ExtensionAPI) {
     return idleMs !== undefined && cacheAge(branch, idleMs) > ttlMs ? idleMs : undefined;
   }
 
-  async function fork(
-    ctx: ExtensionContext,
-    cfg: SummaryFork,
-    model: Model<Api>,
-    prompt: string,
-    signal: AbortSignal,
-  ): Promise<Forked> {
+  function fitFork(ctx: ExtensionContext, { cfg, model }: Settings, prompt: string): FittedFork {
     const input = forkInput(ctx, model);
-    const expired = expiredIdleMs(ctx, model) !== undefined;
     const limit = model.contextWindow > 0 ? cfg.compactAt * model.contextWindow : Infinity;
     const ask = userMessage(`${prompt}\n\n${NO_TOOLS}`);
-    const fitted = fitWindow([...input.messages, ask], limit);
+
+    return { input, fitted: fitWindow([...input.messages, ask], limit) };
+  }
+
+  async function fork(
+    ctx: ExtensionContext,
+    model: Model<Api>,
+    { input, fitted }: FittedFork,
+    signal: AbortSignal,
+  ): Promise<Forked> {
+    const expired = expiredIdleMs(ctx, model) !== undefined;
 
     if (!fitted) {
       return { failure: "the latest turn alone is too big to fork" };
-    }
-
-    if (fitted.dropped > 0) {
-      ctx.ui.notify(`Summary fork dropped the ${fitted.dropped} oldest messages to fit`, "warning");
     }
 
     const reply = await send(
@@ -776,58 +898,270 @@ export default function compaction(pi: ExtensionAPI) {
     );
 
     const summary = contentText(reply.content, "").trim();
-    const failure = forkFailure(reply) ?? (summary ? undefined : "the fork returned no summary");
+    const failure = replyFailure(reply) ?? (summary ? undefined : "the fork returned no summary");
 
     if (failure !== undefined) {
+      chargeSide(model, reply.usage);
+
       return { failure };
     }
 
-    ctx.ui.notify(
-      `Summary fork read ${cacheShare(reply.usage)} of its input from the cache`,
-      "info",
-    );
-
-    return { text: summary, usage: reply.usage };
+    return { text: summary, usage: reply.usage, dropped: fitted.dropped };
   }
 
   async function forkSafely(
     ctx: ExtensionContext,
-    cfg: SummaryFork,
     model: Model<Api>,
-    prompt: string,
+    fit: FittedFork,
     signal: AbortSignal,
   ): Promise<Forked> {
     try {
-      return await fork(ctx, cfg, model, prompt, signal);
+      return await fork(ctx, model, fit, signal);
     } catch (error) {
       return { failure: errorMessage(error) };
     }
   }
 
-  async function compactionSummary(
+  function chargeSide(model: Model<Api>, usage: Usage) {
+    if (!closed) {
+      recordUsage(pi, "summary_fork", model, usage);
+    }
+  }
+
+  function afterRedraw(action: () => void) {
+    setTimeout(() => {
+      if (!closed) {
+        action();
+      }
+    }, REDRAW_MS).unref();
+  }
+
+  function dropEarly(reason: string) {
+    const run = early;
+
+    if (!run) {
+      return;
+    }
+
+    early = undefined;
+    earlyLost = `Precompute discarded: ${reason}`;
+    run.controller.abort();
+
+    if (run.usage) {
+      chargeSide(run.model, run.usage);
+    }
+  }
+
+  function settleEarly(ctx: ExtensionContext, run: EarlySummary, forked: Forked) {
+    if ("failure" in forked) {
+      if (early === run) {
+        early = undefined;
+        earlyLost = `Precompute failed: ${shortReason(forked.failure)}`;
+        ctx.ui.notify(earlyLost, "warning");
+      }
+
+      return;
+    }
+
+    if (early === run) {
+      run.usage = forked.usage;
+    } else {
+      chargeSide(run.model, forked.usage);
+    }
+  }
+
+  function startEarly(ctx: ExtensionContext, settings: Settings) {
+    const { model } = settings;
+    const coveredId = ctx.sessionManager.getLeafId();
+
+    if (coveredId === null) {
+      return;
+    }
+
+    const controller = new AbortController();
+    const fit = fitFork(ctx, settings, SUMMARIZATION_PROMPT);
+    const forked = forkSafely(ctx, model, fit, controller.signal);
+    const run: EarlySummary = { model, coveredId, controller, forked };
+
+    early = run;
+    ctx.ui.notify("Precomputing compaction…", "info");
+    void forked.then((result) => settleEarly(ctx, run, result));
+  }
+
+  function earlyDue({ cfg, model }: Settings, used: number, trigger: number): boolean {
+    const lead = Math.min(EARLY_TOKENS, EARLY_WINDOW_SHARE * model.contextWindow);
+
+    return cfg.precompute && !early && !earlyLost && used >= trigger - lead && !isLocal(model);
+  }
+
+  // Returns the new tokens, or the reason to discard the summary.
+  function earlyTail(
     ctx: ExtensionContext,
-    cfg: SummaryFork,
-    model: Model<Api>,
-    fileOps: FileOperations,
-    entries: SessionEntry[],
+    settings: Settings,
+    run: EarlySummary,
+  ): number | string {
+    const since = entriesSince(ctx.sessionManager.getBranch(), run.coveredId);
+    const trigger = compactionTrigger(ctx, settings);
+
+    if (modelKey(run.model) !== modelKey(settings.model)) {
+      return "model changed";
+    }
+
+    if (!since || trigger === undefined) {
+      return "branch changed";
+    }
+
+    if (editsBefore(since)) {
+      return "earlier messages changed";
+    }
+
+    const tail = messageTokens(since.flatMap((entry) => sessionEntryToContextMessages(entry)));
+
+    return tail > MAX_EARLY_TAIL_SHARE * trigger ? "too much new work since" : tail;
+  }
+
+  async function takeEarly(
+    ctx: ExtensionContext,
+    settings: Settings,
+    signal: AbortSignal,
+  ): Promise<Written | undefined> {
+    const run = early;
+
+    if (!run) {
+      return undefined;
+    }
+
+    const tail = earlyTail(ctx, settings, run);
+
+    if (typeof tail === "string") {
+      dropEarly(tail);
+
+      return undefined;
+    }
+
+    // Only an abort rejects.
+    const forked = await awaitAbort(run.forked, signal).catch(() => undefined);
+
+    if (!forked || "failure" in forked || early !== run) {
+      return undefined;
+    }
+
+    early = undefined;
+
+    const kept = tail > 0 ? `kept ${formatTokens(tail)} newer tokens` : undefined;
+    const note = forkNote(["Precomputed", kept], forked);
+
+    return { text: forked.text, usage: forked.usage, note, coveredId: run.coveredId };
+  }
+
+  async function writeSummary(
+    ctx: ExtensionContext,
+    settings: Settings,
     focus: string | undefined,
     signal: AbortSignal,
-  ) {
-    const prompt = withFocus(SUMMARIZATION_PROMPT, focus);
-    const forked = await forkSafely(ctx, cfg, model, prompt, signal);
+  ): Promise<Written> {
+    if (focus) {
+      dropEarly("custom instructions");
+    }
+
+    const ready = await takeEarly(ctx, settings, signal);
+
+    if (ready) {
+      return ready;
+    }
+
+    if (signal.aborted) {
+      return { failure: "aborted" };
+    }
+
+    const fit = fitFork(ctx, settings, withFocus(SUMMARIZATION_PROMPT, focus));
+    const forked = await forkSafely(ctx, settings.model, fit, signal);
 
     if ("failure" in forked) {
       return forked;
     }
 
+    return { text: forked.text, usage: forked.usage, note: forkNote([earlyLost], forked) };
+  }
+
+  function finishSummary(
+    ctx: ExtensionContext,
+    { text, usage }: Exclude<Written, { failure: string }>,
+    fileOps: FileOperations,
+    entries: SessionEntry[],
+    keptId: string,
+  ) {
     const files = fileLists(withPreviousFiles(fileOps, entries));
+    const cut = entryIndex(entries, keptId);
+
+    if (cut < 0) {
+      throw new Error(`The first kept entry ${keptId} is not on the session branch`);
+    }
+
+    const dropped = entries.slice(summaryStart(entries), cut);
+    const skills = loadedSkills(dropped, getLatestCompactionEntry(entries)?.details, ctx.cwd);
+
+    const state = formatActiveState(ctx.sessionManager, subagents, skills, (message) =>
+      afterRedraw(() => ctx.ui.notify(message, "warning")),
+    );
 
     return {
-      summary: `${forked.text}${formatFileLists(files)}`,
-      usage: forked.usage,
-      details: files,
+      summary: `${text}${formatFileLists(files)}${state}`,
+      usage,
+      details: { ...files, skills },
     };
   }
+
+  const answerWarm: AskWarm = async (ctx, prompt, signal) => {
+    const settings = active(ctx);
+
+    if (!settings || !cacheWarm(ctx, settings.model)) {
+      return undefined;
+    }
+
+    const { model } = settings;
+    const fit = fitFork(ctx, settings, prompt);
+
+    // Dropping turns misses the cache.
+    if (fit.fitted?.dropped !== 0) {
+      return undefined;
+    }
+
+    const sentAt = Date.now();
+    const forked = await forkSafely(ctx, model, fit, signal);
+
+    if ("failure" in forked || closed) {
+      return forked;
+    }
+
+    if (missedCache(forked.usage)) {
+      chargeSide(model, forked.usage);
+
+      return forked;
+    }
+
+    pi.appendEntry<CacheRefresh>(CACHE_REFRESH, { model: modelKey(model), usage: forked.usage });
+
+    if (idle) {
+      idle.touchedAt = sentAt;
+      schedule(ctx, idle);
+    }
+
+    return forked;
+  };
+
+  function cacheWarm(ctx: ExtensionContext, model: Model<Api>): boolean {
+    const caches = model.provider === "openai-codex" || expiringCacheTtlMs(model) !== undefined;
+
+    return (
+      caches && sentRequest(ctx, model) !== undefined && expiredIdleMs(ctx, model) === undefined
+    );
+  }
+
+  pi.events.on(WARM_REQUEST, (data) => {
+    Value.Assert(RecordedQuery, data);
+    data.done(answerWarm);
+  });
 
   async function onTree(event: SessionBeforeTreeEvent, ctx: ExtensionContext) {
     const { preparation, signal } = event;
@@ -838,7 +1172,7 @@ export default function compaction(pi: ExtensionAPI) {
       return;
     }
 
-    const { cfg, model } = settings;
+    const { model } = settings;
 
     const instructions =
       customInstructions && preparation.replaceInstructions
@@ -847,7 +1181,7 @@ export default function compaction(pi: ExtensionAPI) {
 
     const start = branchStart(entriesToSummarize);
     const prompt = start ? `${instructions}\n\n${start}` : instructions;
-    const forked = await forkSafely(ctx, cfg, model, prompt, signal);
+    const forked = await forkSafely(ctx, model, fitFork(ctx, settings, prompt), signal);
 
     if (signal.aborted) {
       return { cancel: true };
@@ -862,6 +1196,8 @@ export default function compaction(pi: ExtensionAPI) {
       return piBranchSummary(event, ctx, model, pi.getThinkingLevel());
     }
 
+    tellFork(ctx, forked);
+
     const files = fileLists(prepareBranchEntries(asPiSummaries(entriesToSummarize)).fileOps);
 
     return treeSummary(
@@ -871,25 +1207,24 @@ export default function compaction(pi: ExtensionAPI) {
     );
   }
 
+  // Pi checks its threshold after the turn and after agent_end.
+  function forkJustFailed({ reason, branchEntries }: SessionBeforeCompactEvent): boolean {
+    return (
+      reason === "threshold" &&
+      failedReplyId !== undefined &&
+      lastReplyEntry(branchEntries)?.id === failedReplyId
+    );
+  }
+
   async function onCompact(event: SessionBeforeCompactEvent, ctx: ExtensionContext) {
     const { preparation, signal } = event;
     const settings = active(ctx);
 
-    if (!settings) {
+    if (!settings || forkJustFailed(event)) {
       return;
     }
 
-    const { cfg, model } = settings;
-
-    const result = await compactionSummary(
-      ctx,
-      cfg,
-      model,
-      preparation.fileOps,
-      event.branchEntries,
-      event.customInstructions,
-      signal,
-    );
+    const result = await writeSummary(ctx, settings, event.customInstructions, signal);
 
     if (signal.aborted) {
       return { cancel: true };
@@ -911,43 +1246,59 @@ export default function compaction(pi: ExtensionAPI) {
       return;
     }
 
-    const { firstKeptEntryId, tokensBefore } = preparation;
+    const { fileOps, tokensBefore } = preparation;
+    const entries = event.branchEntries;
+    const firstKeptEntryId = firstKept(entries, preparation.firstKeptEntryId, result.coveredId);
+    const summary = finishSummary(ctx, result, fileOps, entries, firstKeptEntryId);
 
-    return { compaction: { ...result, firstKeptEntryId, tokensBefore } };
-  }
+    pendingNote = result.note;
 
-  function shouldCompact(ctx: ExtensionContext, cfg: SummaryFork, model: Model<Api>): boolean {
-    const used = ctx.getContextUsage()?.tokens ?? 0;
-
-    return !failedThisRun && model.contextWindow > 0 && used >= cfg.compactAt * model.contextWindow;
+    return { compaction: { ...summary, firstKeptEntryId, tokensBefore } };
   }
 
   async function onTurnEnd(event: TurnEndEvent, ctx: ExtensionContext) {
     const settings = active(ctx);
+    const trigger = settings && compactionTrigger(ctx, settings);
 
-    if (!settings || !shouldCompact(ctx, settings.cfg, settings.model)) {
+    if (!settings || trigger === undefined) {
       return;
     }
 
-    const { cfg, model } = settings;
+    const used = ctx.getContextUsage()?.tokens ?? 0;
+
+    if (used >= trigger) {
+      return failedThisRun ? undefined : compactTurn(event, ctx, settings);
+    }
+
+    if (event.outcome === "completed" && earlyDue(settings, used, trigger)) {
+      startEarly(ctx, settings);
+    }
+  }
+
+  async function compactTurn(event: TurnEndEvent, ctx: ExtensionContext, settings: Settings) {
     const entries = ctx.sessionManager.getBranch();
-    const span = compactionSpan(ctx, entries, model);
+    const span = compactionSpan(ctx, entries, settings.model);
 
     if (!span) {
       return;
     }
 
-    const summarized = asPiSummaries(entries.slice(span.start, span.cut));
-    const fileOps = prepareBranchEntries(summarized).fileOps;
     const signal = ctx.signal ?? new AbortController().signal;
 
-    ctx.ui.setWorkingMessage("Compacting context...");
+    const waiting = early !== undefined && early.usage === undefined;
+
+    ctx.ui.setWorkingMessage(waiting ? "Finishing compaction…" : "Compacting context...");
 
     try {
-      const result = await compactionSummary(ctx, cfg, model, fileOps, entries, undefined, signal);
+      const result = await writeSummary(ctx, settings, undefined, signal);
 
       if ("failure" in result) {
-        failedThisRun = !signal.aborted;
+        if (signal.aborted) {
+          return;
+        }
+
+        failedThisRun = true;
+        failedReplyId = event.messageEntryId;
         ctx.ui.notify(
           `Compaction fork failed: ${result.failure}. Pi compacts at its own threshold.`,
           "warning",
@@ -956,11 +1307,19 @@ export default function compaction(pi: ExtensionAPI) {
         return;
       }
 
+      const firstKeptEntryId = firstKept(entries, span.keptId, result.coveredId);
+      const cut = entryIndex(entries, firstKeptEntryId);
+      const { fileOps } = prepareBranchEntries(asPiSummaries(entries.slice(span.start, cut)));
+      const summary = finishSummary(ctx, result, fileOps, entries, firstKeptEntryId);
+
+      earlyLost = undefined;
+
       // Pi replaces earlier handlers' entries rather than merging them.
       return {
         entries: [
           ...event.entries,
-          { type: "compaction" as const, ...result, firstKeptEntryId: span.keptId },
+          { type: "compaction" as const, ...summary, firstKeptEntryId },
+          { type: "custom" as const, customType: NOTE, data: { text: result.note } satisfies Note },
         ],
       };
     } finally {
@@ -981,6 +1340,7 @@ export default function compaction(pi: ExtensionAPI) {
   function schedule(ctx: ExtensionContext, run: IdleRun) {
     const wait = Math.max(0, run.touchedAt + run.delayMs - Date.now());
 
+    clearTimeout(run.timer);
     run.timer = setTimeout(() => void onIdleTimer(ctx, run), wait);
     run.timer.unref();
   }
@@ -1139,8 +1499,40 @@ export default function compaction(pi: ExtensionAPI) {
     }
   }
 
-  pi.on("session_start", () => {
+  function onContextReplaced(ctx: ExtensionContext, reason: string) {
+    disarm();
+    dropEarly(reason);
+
+    const lost = earlyLost;
+
+    earlyLost = undefined;
+
+    if (lost?.endsWith(reason)) {
+      afterRedraw(() => ctx.ui.notify(lost, "info"));
+    }
+  }
+
+  function onCompacted(event: SessionCompactEvent) {
+    const text = event.fromExtension ? pendingNote : undefined;
+
+    disarm();
+    dropEarly("already compacted");
+    earlyLost = undefined;
+    pendingNote = undefined;
+
+    if (text !== undefined) {
+      afterRedraw(() => pi.appendEntry<Note>(NOTE, { text }));
+    }
+  }
+
+  pi.registerEntryRenderer(NOTE, (entry, _options, theme) =>
+    Value.Check(Note, entry.data) ? new Text(theme.fg("dim", entry.data.text), 1, 0) : undefined,
+  );
+
+  pi.on("session_start", (_event, ctx) => {
     uncount ??= countPendingPrompts(heldPrompts);
+    // Child sessions replace the shared subagent service.
+    subagents = ctx.mode === "tui" ? getSubagentsService() : undefined;
   });
   pi.on("input", onInput);
   pi.on("turn_end", onTurnEnd);
@@ -1165,12 +1557,14 @@ export default function compaction(pi: ExtensionAPI) {
   pi.on("agent_settled", (_event, ctx) => {
     arm(ctx);
   });
-  pi.on("model_select", disarm);
-  pi.on("session_tree", disarm);
-  pi.on("session_compact", disarm);
+  pi.on("model_select", (_event, ctx) => onContextReplaced(ctx, "model changed"));
+  pi.on("session_tree", (_event, ctx) => onContextReplaced(ctx, "branch changed"));
+  pi.on("session_compact", onCompacted);
 
   pi.on("session_shutdown", () => {
     disarm();
+    dropEarly("session ended");
+    closed = true;
     held = undefined;
     uncount?.();
     uncount = undefined;

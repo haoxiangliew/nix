@@ -39,6 +39,8 @@ const Origin = Type.Object({ sessionId: Type.Optional(Type.String()) });
 // tasks/<id>/meta.json, for tasks pi runs itself.
 const LegacyMeta = Type.Object({
   status: Type.String(),
+  name: Type.Optional(Type.String()),
+  command: Type.Optional(Type.String()),
   callback: Type.Optional(Type.Boolean()),
   callbackOrigin: Type.Optional(Origin),
   callbackSentAt: Type.Optional(Type.Number()),
@@ -60,7 +62,11 @@ const Observed = Type.Object({
 });
 
 // supervisor/tasks/<id>/, which the task's runner writes.
-const Launch = Type.Object({ createdAt: Type.Number() });
+const Launch = Type.Object({
+  createdAt: Type.Number(),
+  name: Type.Optional(Type.String()),
+  command: Type.Optional(Type.Object({ argv: Type.Array(Type.String()) })),
+});
 const Claim = Type.Object({ pid: Type.Integer(), pidStartTime: Type.Optional(Type.String()) });
 const Result = Type.Object({ status: Type.String(), endedAt: Type.Number() });
 
@@ -70,6 +76,11 @@ export interface PendingWork {
   subagents: number;
   agents: number;
   prompts: number;
+}
+
+export interface RunningTask {
+  id: string;
+  label: string;
 }
 
 type Count = () => number;
@@ -165,6 +176,12 @@ function justEnded(endedAt: number | undefined, now: number): boolean {
   return endedAt !== undefined && now - endedAt < RESULT_GRACE_MS;
 }
 
+function legacyAlive(processes: StartTimes, meta: Static<typeof LegacyMeta>): boolean {
+  return meta.pid === undefined
+    ? alive(processes, meta.spawnPid, meta.spawnPidStartTime)
+    : alive(processes, meta.pid, meta.pidStartTime);
+}
+
 function legacyPending(
   processes: StartTimes,
   root: string,
@@ -179,9 +196,7 @@ function legacyPending(
   }
 
   if (meta.status === "running") {
-    return meta.pid === undefined
-      ? alive(processes, meta.spawnPid, meta.spawnPidStartTime)
-      : alive(processes, meta.pid, meta.pidStartTime);
+    return legacyAlive(processes, meta);
   }
 
   const reported = meta.callbackSentAt !== undefined || meta.callbackSuppressedAt !== undefined;
@@ -247,6 +262,56 @@ function pendingTasks(session: string): number {
   return count;
 }
 
+function legacyTask(
+  processes: StartTimes,
+  root: string,
+  id: string,
+  session: string,
+): RunningTask[] {
+  const meta = readJson(join(root, "tasks", id, "meta.json"), LegacyMeta);
+
+  return meta?.status === "running" &&
+    meta.callbackOrigin?.sessionId === session &&
+    legacyAlive(processes, meta)
+    ? [{ id, label: meta.name ?? meta.command ?? "" }]
+    : [];
+}
+
+function durableTask(
+  processes: StartTimes,
+  root: string,
+  file: string,
+  session: string,
+): RunningTask[] {
+  const id = file.replace(/\.json$/, "");
+  const directory = join(root, "supervisor", "tasks", id);
+  const observed = readJson(join(root, "supervisor", "observed", file), Observed);
+
+  if (
+    observed?.parentOrigin.sessionId !== session ||
+    readJson(join(directory, "result.json"), Result) !== undefined ||
+    !durableRunning(processes, directory, Date.now())
+  ) {
+    return [];
+  }
+
+  const launch = readJson(join(directory, "launch.json"), Launch);
+
+  return [{ id, label: launch?.name ?? launch?.command?.argv.join(" ") ?? "" }];
+}
+
+// Includes tasks without a callback, such as dev servers.
+export function runningTasks(session: string): RunningTask[] {
+  const processes = startTimes();
+
+  return taskRoots().flatMap((root) => [
+    ...entries(join(root, "tasks")).flatMap((id) => legacyTask(processes, root, id, session)),
+    ...entries(join(root, "supervisor", "observed")).flatMap((file) =>
+      durableTask(processes, root, file, session),
+    ),
+  ]);
+}
+
 function pendingSubagents(subagents: SubagentsService | undefined): number {
   const agents = subagents?.listAgents() ?? [];
 
@@ -269,6 +334,25 @@ export function pendingWork(
   };
 
   return work.tasks + work.subagents + work.agents + work.prompts === 0 ? undefined : work;
+}
+
+export function timedOut(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "ETIMEDOUT";
+}
+
+export function currentWork(
+  session: string,
+  subagents: SubagentsService | undefined,
+): PendingWork | "unknown" | undefined {
+  try {
+    return pendingWork(session, subagents);
+  } catch (error) {
+    if (timedOut(error)) {
+      return "unknown";
+    }
+
+    throw error;
+  }
 }
 
 function counted(count: number, noun: string): string[] {

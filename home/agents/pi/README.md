@@ -25,6 +25,7 @@ The build fails if an update breaks a patch in `patches/`.
   - A fuzzy model name, such as `sonnet`, picks the newest match.
 - `pi-review.patch` runs [pi-review](https://github.com/earendil-works/pi-review)'s `/review` through `review/`.
 - `pi-permission-system.patch` lets `auto-mode.ts` allow requests outside the project.
+- `codex-prompts.patch` adapts [Codex](https://github.com/openai/codex)'s auto-review policy and web search descriptions. `nix flake update codex` fetches the latest.
 - `mcp-spill.js` saves oversized MCP replies to disk and reports the path in the error.
 
 ## Extensions
@@ -60,7 +61,7 @@ Herdr and Rex show open dialogs as blocked. Rex shows pending tasks, subagents a
 
 ### `auto-mode.ts`
 
-The rules in `home/agents/default.nix` allow read-only tools, read-only commands and project writes. A model reviews other requests. The reviewer trusts your instructions and answers to `ask_user_question`, not tool calls or output.
+The rules in `home/agents/default.nix` allow read-only tools, read-only commands and project writes. A model reviews other requests under Codex's auto-review policy. The reviewer trusts your instructions and answers to `ask_user_question`, not tool calls or output.
 
 After a denial, the agent follows the safer alternative or asks you to approve one retry. Errors, some requests outside the project and denials beyond `autoMode.maxDenials` open the permission dialog.
 
@@ -85,7 +86,7 @@ After a denial, the agent follows the safer alternative or asks you to approve o
 
 ### `compaction.ts`
 
-Pi compacts after a turn reaches `summaryFork.compactAt`. If a summary fails, automatic compaction waits. Manual compaction and branch summaries can use pi's built-in summarizer.
+Pi compacts at `summaryFork.compactAt` or its own threshold, whichever is lower. Set pi's threshold per model with `compaction.modelOverrides`. Pi's built-in summarizer is the fallback, except when idle.
 
 Idle refresh and idle compaction require a known, finite, positive cache lifetime. For large sessions with a one-hour cache, pi refreshes the cache and compacts before expiry. After sleep or shutdown, pi checks expiry before the next prompt. The status line includes refresh costs.
 
@@ -94,6 +95,7 @@ Idle refresh and idle compaction require a known, finite, positive cache lifetim
 | Key                            | Default  | Meaning                                                                                |
 | ------------------------------ | -------- | -------------------------------------------------------------------------------------- |
 | `summaryFork.compactAt`        | `0.9`    | Fraction of the context window that triggers compaction                                |
+| `summaryFork.precompute`       | `true`   | Write the summary in the background before the threshold. Local models skip this.      |
 | `summaryFork.idle.minTokens`   | `150000` | Minimum context size for idle actions and `/fast` estimates                            |
 | `summaryFork.idle.warmMinutes` | `240`    | Minutes to refresh an idle cache. `0` disables refreshes.                              |
 | `summaryFork.idle.compact`     | `true`   | Compact after refreshes stop or on resume after expiry. `false` lets the cache expire. |
@@ -234,6 +236,14 @@ The first footer line shows the selected segments. The second shows other extens
 | Key                   | Default                  | Meaning                                                                                                                                            |
 | --------------------- | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `statusline.segments` | all, in the order listed | Segments to show, in order. Any of `talk`, `autoMode`, `model`, `thinking`, `fast`, `cvp`, `daybreak`, `cwd`, `context`, `cost`, `tokens`, `speed` |
+
+### `recap.ts`
+
+Shows a short recap above the editor when pi is idle. Run `/recap` to show it now. Each recap costs one model request and stays out of the session.
+
+| Key             | Default | Meaning                                                  |
+| --------------- | ------- | -------------------------------------------------------- |
+| `recap.minutes` | `3`     | Idle minutes before the recap. `0` leaves only `/recap`. |
 
 ### `review/`
 

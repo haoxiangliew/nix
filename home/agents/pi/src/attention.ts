@@ -6,7 +6,7 @@ import { getSubagentsService } from "@gotgenes/pi-subagents";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 
-import { describePending, multiplexer, pendingWork, type PendingWork } from "./lib/agents/index.ts";
+import { currentWork, describePending, multiplexer } from "./lib/agents/index.ts";
 import { loadOrReport } from "./lib/core/index.ts";
 
 const Config = Type.Object(
@@ -87,21 +87,6 @@ function stopPendingChecks(): void {
   pendingTimer = undefined;
   pendingReport = undefined;
   timedOutChecks = 0;
-}
-
-function currentWork(
-  session: string,
-  subagents: SubagentsService | undefined,
-): PendingWork | "unknown" | undefined {
-  try {
-    return pendingWork(session, subagents);
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ETIMEDOUT") {
-      return "unknown";
-    }
-
-    throw error;
-  }
 }
 
 function keepChecking(): void {

@@ -189,6 +189,29 @@ let
       "state.ts" = ./pi/src/review/state.ts;
     };
 
+  codexPrompts = pkgs.applyPatches {
+    name = "codex-prompts";
+    src = pkgs.runCommand "codex-prompts-source" { } ''
+      mkdir $out
+      cd ${inputs.codex}/codex-rs
+      cp prompts/templates/guardian/{policy,policy_template}.md $out
+      cp ext/web-search/web_run{,_compact}_description.md $out
+    '';
+    patches = [ ./pi/patches/codex-prompts.patch ];
+    postPatch = ''
+      substituteInPlace policy_template.md \
+        --replace-fail '{{ tenant_policy_config }}' "$(cat policy.md)" \
+        --replace-fail '{{ extra_policy }}' '{{ trusted_destinations }}'
+      rm policy.md
+    '';
+  };
+
+  extensionLib = pkgs.runCommand "pi-extension-lib" { } ''
+    cp -r ${./pi/src/lib} $out
+    chmod -R u+w $out
+    cp ${codexPrompts}/*.md $out/codex
+  '';
+
   subagents = pkgs.applyPatches {
     name = "pi-subagents";
     src = npmPackage "@gotgenes/pi-subagents";
@@ -745,7 +768,7 @@ in
         };
         themes.dracula-pro = ./pi/src/themes/dracula-pro.json;
         extensions = {
-          "lib" = ./pi/src/lib;
+          "lib" = extensionLib;
           "talk.ts" = ./pi/src/talk.ts;
           "fast" = ./pi/src/fast;
           "openai" = ./pi/src/openai;
@@ -758,6 +781,7 @@ in
           "rex" = ./pi/src/rex;
           "auto-mode.ts" = ./pi/src/auto-mode.ts;
           "compaction.ts" = ./pi/src/compaction.ts;
+          "recap.ts" = ./pi/src/recap.ts;
           "mcp-ancestors.ts" = ./pi/src/mcp-ancestors.ts;
           "review" = review;
           "node_modules" = nodeModules {
