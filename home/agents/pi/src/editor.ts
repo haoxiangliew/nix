@@ -8,7 +8,6 @@ import { contentText } from "@earendil-works/pi-ai";
 import { CustomEditor, sessionEntryToContextMessages } from "@earendil-works/pi-coding-agent";
 import {
   Container,
-  CURSOR_MARKER,
   isKeyRepeat,
   isViewportTUI,
   truncateToWidth,
@@ -22,13 +21,6 @@ import { Type } from "typebox";
 import { Value } from "typebox/value";
 
 import { interjectHint, interjector, type Interjector } from "./lib/interject/index.ts";
-import {
-  parseClick,
-  releaseFrames,
-  wrapFrames,
-  type Click,
-  type Prompt,
-} from "./lib/prompt/index.ts";
 
 // Keeps prompt history across /reload.
 declare global {
@@ -63,6 +55,29 @@ function sessionPrompts(ctx: ExtensionContext): string[] {
     .flatMap((message) => (message.role === "user" ? [contentText(message.content, "")] : []));
 }
 
+const END_FRAME = "\x1b[?2026l";
+
+// Pi ends the frame before it moves the cursor back to the editor, so the cursor flickers.
+function keepCursorInFrame(terminal: TUI["terminal"]): void {
+  // The terminal outlives /reload.
+  if (Object.hasOwn(terminal, "write")) {
+    return;
+  }
+
+  const write = terminal.write.bind(terminal);
+
+  terminal.write = (data) => {
+    if (!data.endsWith(END_FRAME)) {
+      write(data);
+
+      return;
+    }
+
+    write(data.slice(0, -END_FRAME.length));
+    queueMicrotask(() => write(END_FRAME));
+  };
+}
+
 // Pi leaves blank rows below the footer when an inline menu shrinks.
 class PromptEditor extends CustomEditor {
   private bottomBorder = "";
@@ -82,7 +97,6 @@ class PromptEditor extends CustomEditor {
   private readonly interjector: Interjector;
   private readonly showHint: (tui: TUI) => void;
   private returnedQueue: string | undefined;
-  private prompt: Prompt | undefined;
 
   constructor(
     dim: (text: string) => string,
@@ -106,20 +120,7 @@ class PromptEditor extends CustomEditor {
     }
   }
 
-  // Set only until the render that drew it has written its output.
-  drawnPrompt(): Prompt | undefined {
-    return this.prompt;
-  }
-
   override handleInput(data: string): void {
-    const click = parseClick(data);
-
-    if (click !== undefined) {
-      this.moveCursorTo(click);
-
-      return;
-    }
-
     if (this.showsSuggestion() && this.handleSuggestionKey(data)) {
       return;
     }
@@ -168,8 +169,6 @@ class PromptEditor extends CustomEditor {
     const lines = this.withSuggestion(super.render(width), width);
     const end = lines.lastIndexOf(this.bottomBorder) + 1;
 
-    this.notePrompt(lines, end);
-
     // The background task list renders the editor, so measuring it here would recurse.
     if (this.measuring) {
       return lines.slice(0, end);
@@ -200,38 +199,6 @@ class PromptEditor extends CustomEditor {
   hideMenu(): void {
     this.handle?.hide();
     this.handle = undefined;
-  }
-
-  private notePrompt(lines: string[], end: number): void {
-    const cursor = lines.findIndex((line) => line.includes(CURSOR_MARKER)) - 1;
-
-    this.prompt =
-      cursor < 0 || isViewportTUI(this.tui) ? undefined : { rows: end - 2, cursorRow: cursor };
-
-    queueMicrotask(() => {
-      this.prompt = undefined;
-    });
-  }
-
-  private moveCursorTo({ column, row }: Click): void {
-    // Row 0 is the top border.
-    const y = row + 1;
-
-    this.handleMouse({
-      type: "click",
-      button: "left",
-      x: column,
-      y,
-      screenX: column,
-      screenY: y,
-      width: this.tui.terminal.columns,
-      height: this.tui.terminal.rows,
-      shift: false,
-      alt: false,
-      ctrl: false,
-      clickCount: 1,
-    });
-    this.tui.requestRender();
   }
 
   private isEmptySubmit(data: string): boolean {
@@ -359,7 +326,6 @@ class PromptEditor extends CustomEditor {
 
 export default function (pi: ExtensionAPI) {
   let editor: PromptEditor | undefined;
-  let terminal: TUI["terminal"] | undefined;
 
   const interjections = interjector(pi);
   const hint = interjectHint(() => interjections.hasSteer());
@@ -380,8 +346,7 @@ export default function (pi: ExtensionAPI) {
     }
 
     ctx.ui.setEditorComponent((tui, theme, keybindings) => {
-      terminal = tui.terminal;
-      wrapFrames(terminal, () => editor?.drawnPrompt());
+      keepCursorInFrame(tui.terminal);
       editor?.hideMenu();
       editor = new PromptEditor(
         (text) => ctx.ui.theme.fg("dim", text),
@@ -402,9 +367,5 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_shutdown", async () => {
     editor?.hideMenu();
     hint.detach();
-
-    if (terminal !== undefined) {
-      releaseFrames(terminal);
-    }
   });
 }
