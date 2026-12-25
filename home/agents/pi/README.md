@@ -104,6 +104,14 @@ Idle refresh and idle compaction require a known, finite, positive cache lifetim
 
 The prompt editor. With `tuiMode = "regular"`, the autocomplete menu opens above the prompt once the transcript fills the screen.
 
+While pi is working:
+
+| Key         | Action                                              |
+| ----------- | --------------------------------------------------- |
+| Enter       | Send after the current tools finish                 |
+| Enter twice | Stop pi and send now. This also ends a review loop. |
+| Alt+Enter   | Send when pi finishes                               |
+
 ### `fast/`
 
 Run `/fast` to choose a speed. Enter applies it to this session. Ctrl+S saves the model default.

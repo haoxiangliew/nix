@@ -8,15 +8,27 @@ import { contentText } from "@earendil-works/pi-ai";
 import { CustomEditor, sessionEntryToContextMessages } from "@earendil-works/pi-coding-agent";
 import {
   Container,
+  CURSOR_MARKER,
+  isKeyRepeat,
   isViewportTUI,
   truncateToWidth,
   wrapTextWithAnsi,
   type Component,
   type OverlayHandle,
   type OverlayOptions,
+  type TUI,
 } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
+
+import { interjectHint, interjector, type Interjector } from "./lib/interject/index.ts";
+import {
+  parseClick,
+  releaseFrames,
+  wrapFrames,
+  type Click,
+  type Prompt,
+} from "./lib/prompt/index.ts";
 
 // Keeps prompt history across /reload.
 declare global {
@@ -66,16 +78,24 @@ class PromptEditor extends CustomEditor {
   private suggestion = "";
   private readonly keys: KeybindingsManager;
   private readonly dim: (text: string) => string;
-  private readonly isIdle: () => boolean;
+  private readonly ctx: ExtensionContext;
+  private readonly interjector: Interjector;
+  private readonly showHint: (tui: TUI) => void;
+  private returnedQueue: string | undefined;
+  private prompt: Prompt | undefined;
 
   constructor(
     dim: (text: string) => string,
-    isIdle: () => boolean,
+    ctx: ExtensionContext,
+    interjections: Interjector,
+    showHint: (tui: TUI) => void,
     ...[tui, theme, keys, options]: ConstructorParameters<typeof CustomEditor>
   ) {
     super(tui, theme, keys, options);
     this.dim = dim;
-    this.isIdle = isIdle;
+    this.ctx = ctx;
+    this.interjector = interjections;
+    this.showHint = showHint;
     this.keys = keys;
   }
 
@@ -86,9 +106,40 @@ class PromptEditor extends CustomEditor {
     }
   }
 
+  // Set only until the render that drew it has written its output.
+  drawnPrompt(): Prompt | undefined {
+    return this.prompt;
+  }
+
   override handleInput(data: string): void {
-    if (!this.showsSuggestion() || !this.handleSuggestionKey(data)) {
-      super.handleInput(data);
+    const click = parseClick(data);
+
+    if (click !== undefined) {
+      this.moveCursorTo(click);
+
+      return;
+    }
+
+    if (this.showsSuggestion() && this.handleSuggestionKey(data)) {
+      return;
+    }
+
+    if (this.isEmptySubmit(data) && this.interjector.interject(this.ctx, () => this.abort())) {
+      return;
+    }
+
+    super.handleInput(data);
+
+    if (this.keys.matches(data, "app.message.dequeue")) {
+      this.interjector.forgetQueue();
+    }
+  }
+
+  override setText(text: string): void {
+    if (this.returnedQueue === undefined) {
+      super.setText(text);
+    } else {
+      this.returnedQueue = text;
     }
   }
 
@@ -110,8 +161,14 @@ class PromptEditor extends CustomEditor {
   }
 
   override render(width: number): string[] {
+    if (this.interjector.hasSteer()) {
+      this.showHint(this.tui);
+    }
+
     const lines = this.withSuggestion(super.render(width), width);
     const end = lines.lastIndexOf(this.bottomBorder) + 1;
+
+    this.notePrompt(lines, end);
 
     // The background task list renders the editor, so measuring it here would recurse.
     if (this.measuring) {
@@ -145,6 +202,60 @@ class PromptEditor extends CustomEditor {
     this.handle = undefined;
   }
 
+  private notePrompt(lines: string[], end: number): void {
+    const cursor = lines.findIndex((line) => line.includes(CURSOR_MARKER)) - 1;
+
+    this.prompt =
+      cursor < 0 || isViewportTUI(this.tui) ? undefined : { rows: end - 2, cursorRow: cursor };
+
+    queueMicrotask(() => {
+      this.prompt = undefined;
+    });
+  }
+
+  private moveCursorTo({ column, row }: Click): void {
+    // Row 0 is the top border.
+    const y = row + 1;
+
+    this.handleMouse({
+      type: "click",
+      button: "left",
+      x: column,
+      y,
+      screenX: column,
+      screenY: y,
+      width: this.tui.terminal.columns,
+      height: this.tui.terminal.rows,
+      shift: false,
+      alt: false,
+      ctrl: false,
+      clickCount: 1,
+    });
+    this.tui.requestRender();
+  }
+
+  private isEmptySubmit(data: string): boolean {
+    return (
+      this.keys.matches(data, "tui.input.submit") &&
+      !isKeyRepeat(data) &&
+      this.getText().trim() === "" &&
+      !this.isShowingAutocomplete()
+    );
+  }
+
+  // Pi puts queued messages in the editor when it aborts.
+  private abort(): string {
+    this.returnedQueue = "";
+
+    try {
+      this.ctx.abort();
+
+      return this.returnedQueue;
+    } finally {
+      this.returnedQueue = undefined;
+    }
+  }
+
   private showsSuggestion(): boolean {
     return this.suggestion !== "" && this.getText() === "" && !this.isShowingAutocomplete();
   }
@@ -154,7 +265,7 @@ class PromptEditor extends CustomEditor {
       this.keys.matches(data, "tui.input.tab") || this.keys.matches(data, "tui.editor.cursorRight");
 
     // While pi is busy, Escape cancels its work.
-    const dismissed = this.keys.matches(data, "app.interrupt") && this.isIdle();
+    const dismissed = this.keys.matches(data, "app.interrupt") && this.ctx.isIdle();
 
     if (!accepted && !dismissed) {
       return false;
@@ -248,6 +359,10 @@ class PromptEditor extends CustomEditor {
 
 export default function (pi: ExtensionAPI) {
   let editor: PromptEditor | undefined;
+  let terminal: TUI["terminal"] | undefined;
+
+  const interjections = interjector(pi);
+  const hint = interjectHint(() => interjections.hasSteer());
 
   pi.events.on("prompt-suggestion:show", (text) => {
     Value.Assert(Type.String(), text);
@@ -265,10 +380,14 @@ export default function (pi: ExtensionAPI) {
     }
 
     ctx.ui.setEditorComponent((tui, theme, keybindings) => {
+      terminal = tui.terminal;
+      wrapFrames(terminal, () => editor?.drawnPrompt());
       editor?.hideMenu();
       editor = new PromptEditor(
         (text) => ctx.ui.theme.fg("dim", text),
-        () => ctx.isIdle(),
+        ctx,
+        interjections,
+        (instance) => hint.attach(instance),
         tui,
         theme,
         keybindings,
@@ -282,5 +401,10 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("session_shutdown", async () => {
     editor?.hideMenu();
+    hint.detach();
+
+    if (terminal !== undefined) {
+      releaseFrames(terminal);
+    }
   });
 }
