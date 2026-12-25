@@ -29,7 +29,7 @@ type GateVariable =
 
 type GateEnvironment = Partial<Record<GateVariable, "0" | "1">>;
 
-export interface ProbeFlags {
+interface ProbeFlags {
   readonly env: Readonly<Record<string, string>>;
   readonly key: string;
 }

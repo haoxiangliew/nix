@@ -29,6 +29,10 @@ import {
 
 const sdkPackage = "@anthropic-ai/claude-agent-sdk";
 
+const ProcessReport = Type.Object({
+  header: Type.Object({ glibcVersionRuntime: Type.Optional(Type.String()) }),
+});
+
 // Mirror the SDK's own choice of native binary package.
 function binaryPackages(): string[] {
   const { platform, arch } = process;
@@ -37,8 +41,11 @@ function binaryPackages(): string[] {
     return [`${sdkPackage}-${platform}-${arch}`];
   }
 
-  const report = process.report?.getReport() as { header?: { glibcVersionRuntime?: string } };
-  const musl = report?.header !== undefined && report.header.glibcVersionRuntime === undefined;
+  const report = process.report?.getReport();
+
+  const musl =
+    Value.Check(ProcessReport, report) && report.header.glibcVersionRuntime === undefined;
+
   const variants = [`${sdkPackage}-linux-${arch}`, `${sdkPackage}-linux-${arch}-musl`];
 
   return musl ? variants.toReversed() : variants;

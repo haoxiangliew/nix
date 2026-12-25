@@ -994,30 +994,29 @@ export default function compaction(pi: ExtensionAPI) {
     return cfg.precompute && !early && !earlyLost && used >= trigger - lead && !isLocal(model);
   }
 
-  // Returns the new tokens, or the reason to discard the summary.
   function earlyTail(
     ctx: ExtensionContext,
     settings: Settings,
     run: EarlySummary,
-  ): number | string {
+  ): { tail: number } | { stale: string } {
     const since = entriesSince(ctx.sessionManager.getBranch(), run.coveredId);
     const trigger = compactionTrigger(ctx, settings);
 
     if (modelKey(run.model) !== modelKey(settings.model)) {
-      return "model changed";
+      return { stale: "model changed" };
     }
 
     if (!since || trigger === undefined) {
-      return "branch changed";
+      return { stale: "branch changed" };
     }
 
     if (editsBefore(since)) {
-      return "earlier messages changed";
+      return { stale: "earlier messages changed" };
     }
 
     const tail = messageTokens(since.flatMap((entry) => sessionEntryToContextMessages(entry)));
 
-    return tail > MAX_EARLY_TAIL_SHARE * trigger ? "too much new work since" : tail;
+    return tail > MAX_EARLY_TAIL_SHARE * trigger ? { stale: "too much new work since" } : { tail };
   }
 
   async function takeEarly(
@@ -1031,10 +1030,10 @@ export default function compaction(pi: ExtensionAPI) {
       return undefined;
     }
 
-    const tail = earlyTail(ctx, settings, run);
+    const checked = earlyTail(ctx, settings, run);
 
-    if (typeof tail === "string") {
-      dropEarly(tail);
+    if ("stale" in checked) {
+      dropEarly(checked.stale);
 
       return undefined;
     }
@@ -1048,7 +1047,7 @@ export default function compaction(pi: ExtensionAPI) {
 
     early = undefined;
 
-    const kept = tail > 0 ? `kept ${formatTokens(tail)} newer tokens` : undefined;
+    const kept = checked.tail > 0 ? `kept ${formatTokens(checked.tail)} newer tokens` : undefined;
     const note = forkNote(["Precomputed", kept], forked);
 
     return { text: forked.text, usage: forked.usage, note, coveredId: run.coveredId };
@@ -1099,7 +1098,7 @@ export default function compaction(pi: ExtensionAPI) {
     }
 
     const dropped = entries.slice(summaryStart(entries), cut);
-    const skills = loadedSkills(dropped, getLatestCompactionEntry(entries)?.details, ctx.cwd);
+    const skills = loadedSkills(dropped, getLatestCompactionEntry(entries), ctx.cwd);
 
     const state = formatActiveState(ctx.sessionManager, subagents, skills, (message) =>
       afterRedraw(() => ctx.ui.notify(message, "warning")),

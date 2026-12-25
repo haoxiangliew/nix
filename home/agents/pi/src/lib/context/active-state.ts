@@ -1,5 +1,9 @@
 import type { AssistantMessage, UserMessage } from "@earendil-works/pi-ai";
-import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
+import type {
+  CompactionEntry,
+  ExtensionContext,
+  SessionEntry,
+} from "@earendil-works/pi-coding-agent";
 import type { SubagentsService } from "@gotgenes/pi-subagents";
 
 import { contentText } from "@earendil-works/pi-ai";
@@ -43,7 +47,12 @@ function mentionedSkills(message: UserMessage): string[] {
   return [...contentText(message.content, "").matchAll(SKILL_BLOCK)].map((match) => match[1]!);
 }
 
-export function loadedSkills(entries: SessionEntry[], details: unknown, cwd: string): string[] {
+export function loadedSkills(
+  entries: SessionEntry[],
+  compaction: CompactionEntry | null,
+  cwd: string,
+): string[] {
+  const details = compaction?.details;
   const earlier = Value.Check(SkillList, details) ? details.skills : [];
 
   const messages = entries.flatMap((entry) => sessionEntryToContextMessages(entry));

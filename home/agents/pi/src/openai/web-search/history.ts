@@ -1,3 +1,4 @@
+import type { AssistantMessage, UserMessage } from "@earendil-works/pi-ai";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 
 import { approxTokens, truncateText } from "./truncate.ts";
@@ -14,12 +15,10 @@ interface Message {
 
 type Part = "input_text" | "output_text";
 
-function texts(content: string | readonly { type: string; text?: string }[]): string[] {
-  if (typeof content === "string") {
-    return [content];
-  }
-
-  return content.flatMap((part) => (part.type === "text" && part.text ? [part.text] : []));
+function texts(content: UserMessage["content"] | AssistantMessage["content"]): string[] {
+  return Array.isArray(content)
+    ? content.flatMap((part) => (part.type === "text" && part.text ? [part.text] : []))
+    : [content];
 }
 
 function message(entry: SessionEntry): Message | undefined {

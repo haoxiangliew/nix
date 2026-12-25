@@ -25,7 +25,7 @@ import {
   sources,
   type Details,
 } from "./render.ts";
-import { commandsSchema, parseCommands, toolDescription } from "./schema.ts";
+import { commandsSchema, parseCommands, toolDescription, type Commands } from "./schema.ts";
 import { prefixBytes, tokenBudget, truncateText } from "./truncate.ts";
 
 // Ports Codex's standalone web search: codex-rs/ext/web-search in openai/codex at 015531a.
@@ -83,17 +83,14 @@ function budget(reader: Model<Api> | undefined, models: CodexModels | undefined)
   return models?.get(reader.id)?.truncationPolicy ?? CODEX_BUDGET;
 }
 
-function settings(config: Config): Record<string, unknown> {
-  const { userLocation, searchContextSize, allowedDomains } = config;
-
+// JSON.stringify leaves out undefined settings.
+function settings({ mode, userLocation, searchContextSize, allowedDomains }: Config) {
   return {
-    ...(userLocation === undefined
-      ? {}
-      : { user_location: { type: "approximate", ...userLocation } }),
-    ...(searchContextSize === undefined ? {} : { search_context_size: searchContextSize }),
-    ...(allowedDomains === undefined ? {} : { filters: { allowed_domains: allowedDomains } }),
+    user_location: userLocation && { type: "approximate", ...userLocation },
+    search_context_size: searchContextSize,
+    filters: allowedDomains && { allowed_domains: allowedDomains },
     allowed_callers: ["direct"],
-    external_web_access: EXTERNAL_WEB_ACCESS[config.mode],
+    external_web_access: EXTERNAL_WEB_ACCESS[mode],
   };
 }
 
@@ -113,7 +110,7 @@ function lastUserEntry(ctx: ExtensionContext): string | undefined {
     .findLast((entry) => entry.type === "message" && entry.message.role === "user")?.id;
 }
 
-async function request(ctx: ExtensionContext, search: Search, params: Record<string, unknown>) {
+async function request(ctx: ExtensionContext, search: Search, params: Commands) {
   const model = codexModel(ctx, search.model);
 
   if (model === undefined) {
@@ -122,6 +119,7 @@ async function request(ctx: ExtensionContext, search: Search, params: Record<str
 
   const id = ctx.sessionManager.getSessionId();
   const { url, headers } = await codexRequest(ctx, model, "alpha/search");
+
   const body = JSON.stringify({
     id,
     model: search.model,
@@ -145,7 +143,7 @@ async function request(ctx: ExtensionContext, search: Search, params: Record<str
 async function run(
   ctx: ExtensionContext,
   search: Search,
-  params: Record<string, unknown>,
+  params: Commands,
   signal: AbortSignal | undefined,
 ): Promise<Static<typeof SearchResponse>> {
   const { url, headers, body } = await request(ctx, search, params);

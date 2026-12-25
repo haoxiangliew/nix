@@ -67,10 +67,11 @@ const Launch = Type.Object({
   name: Type.Optional(Type.String()),
   command: Type.Optional(Type.Object({ argv: Type.Array(Type.String()) })),
 });
+
 const Claim = Type.Object({ pid: Type.Integer(), pidStartTime: Type.Optional(Type.String()) });
 const Result = Type.Object({ status: Type.String(), endedAt: Type.Number() });
 
-export interface PendingWork {
+interface PendingWork {
   // Background tasks that are running, or whose result is about to arrive.
   tasks: number;
   subagents: number;
@@ -78,7 +79,7 @@ export interface PendingWork {
   prompts: number;
 }
 
-export interface RunningTask {
+interface RunningTask {
   id: string;
   label: string;
 }
@@ -336,8 +337,8 @@ export function pendingWork(
   return work.tasks + work.subagents + work.agents + work.prompts === 0 ? undefined : work;
 }
 
-export function timedOut(error: unknown): boolean {
-  return error instanceof Error && "code" in error && error.code === "ETIMEDOUT";
+export function timedOut(cause: unknown): boolean {
+  return cause instanceof Error && "code" in cause && cause.code === "ETIMEDOUT";
 }
 
 export function currentWork(

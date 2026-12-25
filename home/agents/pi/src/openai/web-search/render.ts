@@ -10,7 +10,19 @@ import {
 import { Type, type Static, type TSchema } from "typebox";
 import { Value } from "typebox/value";
 
-import { Click, Finance, Find, Open, Query, Screenshot, Sports, Time, Weather } from "./schema.ts";
+import {
+  Click,
+  Finance,
+  Find,
+  Open,
+  Query,
+  Screenshot,
+  Sports,
+  Time,
+  Weather,
+  type Commands,
+  type CommandValue,
+} from "./schema.ts";
 
 const Source = Type.Object({ title: Type.Optional(Type.String()), url: Type.String() });
 
@@ -103,8 +115,10 @@ function shortUrl(url: string, max = 60): string {
   const segments = parsed.pathname.split("/").filter(Boolean);
   const last = segments.at(-1);
   const name = host(url);
+
   const path =
     last === undefined ? "" : segments.length > 1 ? `/…/${decode(last)}` : `/${decode(last)}`;
+
   const full = `${name}${path}`;
 
   return full.length <= max ? full : `${full.slice(0, max - 1)}…`;
@@ -148,12 +162,12 @@ interface Step {
   extra: string[];
 }
 
-type Args = Record<string, unknown>;
+type Args = ReadonlyMap<string, CommandValue>;
 
 const JsonText = Type.String();
 
 function items<T extends TSchema>(args: Args, name: string, schema: T): Static<T>[] {
-  let value = args[name];
+  let value = args.get(name);
 
   // Harnesses send commands missing from the schema as JSON text.
   if (Value.Check(JsonText, value)) {
@@ -165,7 +179,7 @@ function items<T extends TSchema>(args: Args, name: string, schema: T): Static<T
   }
 
   return Array.isArray(value)
-    ? value.filter((item): item is Static<T> => Value.Check(schema, item))
+    ? value.flatMap((item) => (Value.Check(schema, item) ? [item] : []))
     : [];
 }
 
@@ -230,10 +244,12 @@ function steps(args: Args): Step[] {
   ];
 }
 
-export function renderCall(args: Args, theme: Theme): Text {
+export function renderCall(commands: Commands, theme: Theme): Text {
+  const args = new Map(Object.entries(commands));
   const title = theme.fg("toolTitle", theme.bold("web_run"));
   const list = steps(args);
-  const length = typeof args["response_length"] === "string" ? args["response_length"] : undefined;
+  const requested = args.get("response_length");
+  const length = Value.Check(JsonText, requested) ? requested : undefined;
 
   if (list.length === 0) {
     return new Text(`${title} ${theme.fg("muted", "browsing the web")}`, 0, 0);
@@ -241,6 +257,7 @@ export function renderCall(args: Args, theme: Theme): Text {
 
   const indent = " ".repeat("web_run ".length);
   const width = Math.max(...list.map(({ verb }) => verb.length));
+
   const lines = list.map(({ verb, target, extra }, index) => {
     const tags = index === 0 && length !== undefined ? [...extra, length] : extra;
     const suffix = tags.length > 0 ? theme.fg("dim", ` · ${escapeControl(tags.join(" · "))}`) : "";
@@ -432,11 +449,13 @@ function noMatch(output: string): string | undefined {
 function summary(details: Details | undefined, output: string, theme: Theme): string {
   const urls = new Set((details?.sources ?? []).map(({ url }) => url));
   const sites = new Set([...urls].map(host));
+
   const parts = [
     theme.fg("success", `${urls.size} ${urls.size === 1 ? "source" : "sources"}`),
     ...(sites.size > 1 ? [theme.fg("muted", `${sites.size} sites`)] : []),
     ...(details?.mode === undefined ? [] : [theme.fg("muted", details.mode)]),
   ];
+
   const missing = noMatch(output);
 
   if (missing !== undefined) {

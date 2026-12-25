@@ -128,8 +128,8 @@ export default function promptSuggestion(pi: ExtensionAPI) {
     pending = controller;
     setTimeout(() => {
       if (pending === controller) {
-        suggest(ctx, controller).catch((error: unknown) => {
-          ctx.ui.notify(`Prompt suggestion failed: ${errorMessage(error)}`, "error");
+        suggest(ctx, controller).catch((cause: unknown) => {
+          ctx.ui.notify(`Prompt suggestion failed: ${errorMessage(cause)}`, "error");
         });
       }
     }, DELAY_MS).unref();

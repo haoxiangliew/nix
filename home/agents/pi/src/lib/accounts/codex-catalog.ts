@@ -62,7 +62,7 @@ const CATALOG_TIMEOUT_MS = 5_000;
 
 const VERSION_TTL_MS = 60 * 60_000;
 
-export interface CodexRequest {
+interface CodexRequest {
   account: string;
   url: string;
   headers: Headers;

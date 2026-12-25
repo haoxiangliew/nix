@@ -347,6 +347,7 @@ export async function assertAccount(
 ): Promise<void> {
   const blocked =
     "Pi couldn't match its Anthropic OAuth account to the Claude CLI. Request blocked.";
+
   let profile: ClaudeProfile;
 
   try {
@@ -431,7 +432,6 @@ function isMainRequest(session: BillingSession, side: boolean, payload: Payload)
 }
 
 async function prepareRequest(
-  upstream: FetchFunction,
   init: RequestInit | undefined,
   headers: Headers,
   identity: ClaudeIdentity,
@@ -512,7 +512,6 @@ function blockedResponse(cause: unknown): Response {
 }
 
 async function prepareOAuth(
-  upstream: FetchFunction,
   init: RequestInit | undefined,
   headers: Headers,
   identity: BillingIdentity,
@@ -536,7 +535,7 @@ async function prepareOAuth(
     throw new Error("Pi's session identity is unavailable. Request blocked.");
   }
 
-  return prepareRequest(upstream, init, headers, resolved, session, payload, side);
+  return prepareRequest(init, headers, resolved, session, payload, side);
 }
 
 function billedUrl(input: FetchInput, init: RequestInit | undefined, headers: Headers) {
@@ -546,7 +545,6 @@ function billedUrl(input: FetchInput, init: RequestInit | undefined, headers: He
 }
 
 async function prepare(
-  upstream: FetchFunction,
   init: RequestInit | undefined,
   headers: Headers,
   identity: BillingIdentity,
@@ -558,7 +556,7 @@ async function prepare(
 
   try {
     signal?.throwIfAborted();
-    const prepared = await prepareOAuth(upstream, init, headers, identity, session, url, side);
+    const prepared = await prepareOAuth(init, headers, identity, session, url, side);
     signal?.throwIfAborted();
 
     if (!(prepared instanceof Response)) {
@@ -588,7 +586,7 @@ export function billingFetch(
       return upstream(input, init);
     }
 
-    const prepared = await prepare(upstream, init, headers, identity, session, url, side);
+    const prepared = await prepare(init, headers, identity, session, url, side);
 
     if (prepared instanceof Response) {
       return prepared;

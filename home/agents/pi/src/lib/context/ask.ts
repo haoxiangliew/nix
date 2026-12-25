@@ -12,11 +12,7 @@ import { askWarm, replyFailure, type Forked } from "./summary-fork.ts";
 
 const COLD_CHARACTERS = 40_000;
 
-export type AskSession = (
-  ctx: ExtensionContext,
-  prompt: string,
-  signal: AbortSignal,
-) => Promise<Forked>;
+type AskSession = (ctx: ExtensionContext, prompt: string, signal: AbortSignal) => Promise<Forked>;
 
 // Don't send the conversation to a new model before the user does.
 export function wroteReply(model: Model<Api> | undefined, reply: AssistantMessage): boolean {

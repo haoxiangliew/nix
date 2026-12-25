@@ -114,8 +114,8 @@ export default function recap(pi: ExtensionAPI) {
   function schedule(ctx: ExtensionContext, delayMs: number) {
     clearTimeout(timer);
     timer = setTimeout(() => {
-      onTimer(ctx).catch((error: unknown) => {
-        ctx.ui.notify(`Recap failed: ${errorMessage(error)}`, "error");
+      onTimer(ctx).catch((cause: unknown) => {
+        ctx.ui.notify(`Recap failed: ${errorMessage(cause)}`, "error");
       });
     }, delayMs);
     timer.unref();

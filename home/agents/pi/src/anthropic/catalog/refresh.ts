@@ -101,7 +101,7 @@ async function download(
   return catalog;
 }
 
-export interface CatalogUpdates {
+interface CatalogUpdates {
   start(ctx: ExtensionContext): void;
   refresh(ctx: ExtensionContext, model: Model<Api>, identity: ClaudeIdentity): Promise<void>;
   showBadge(ctx: ExtensionContext): void;

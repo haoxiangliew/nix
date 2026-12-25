@@ -1,4 +1,4 @@
-import { Type, type TSchema } from "typebox";
+import { Type, type Static, type TSchema } from "typebox";
 import { Value } from "typebox/value";
 
 import { codexPrompt } from "../../lib/codex/index.ts";
@@ -92,48 +92,54 @@ const commands = {
 
 export const commandsSchema = Type.Object(commands);
 
-// Codex accepts these without advertising them, and checks them before sending.
-const hidden: Record<string, TSchema> = {
-  finance: Type.Array(Finance),
-  weather: Type.Array(Weather),
-  sports: Type.Array(Sports),
-  time: Type.Array(Time),
-};
+export type Commands = Static<typeof commandsSchema>;
 
-const COMMANDS = new Set([...Object.keys(commands), ...Object.keys(hidden)]);
+export type CommandValue = Commands[keyof Commands];
+
+// Codex accepts these without advertising them.
+const hidden = new Map<string, TSchema>([
+  ["finance", Type.Array(Finance)],
+  ["weather", Type.Array(Weather)],
+  ["sports", Type.Array(Sports)],
+  ["time", Type.Array(Time)],
+]);
 
 const JsonText = Type.String();
 
-// Pi already validated the advertised commands.
-export function parseCommands(params: Record<string, unknown>): Record<string, unknown> {
-  const parsed = Object.fromEntries(Object.entries(params).filter(([key]) => COMMANDS.has(key)));
+function parseHidden(name: string, schema: TSchema, value: CommandValue) {
+  let parsed = value;
 
-  for (const [name, schema] of Object.entries(hidden)) {
-    let value = parsed[name];
-
-    if (value === undefined) {
-      continue;
+  // Harnesses send commands missing from the schema as JSON text.
+  if (Value.Check(JsonText, value)) {
+    try {
+      parsed = JSON.parse(value);
+    } catch {
+      // Value.Errors reports the text.
     }
+  }
 
-    // Harnesses send commands missing from the schema as JSON text.
-    if (Value.Check(JsonText, value)) {
-      try {
-        value = JSON.parse(value);
-      } catch {
-        // Value.Errors reports the text.
-      }
-    }
+  const [error] = Value.Errors(schema, parsed);
 
-    const [error] = Value.Errors(schema, value);
-
-    if (error !== undefined) {
-      throw new Error(`${name}${error.instancePath.replaceAll("/", ".")}: ${error.message}`);
-    }
-
-    parsed[name] = value;
+  if (error !== undefined) {
+    throw new Error(`${name}${error.instancePath.replaceAll("/", ".")}: ${error.message}`);
   }
 
   return parsed;
+}
+
+// Pi already validated the advertised commands.
+export function parseCommands(params: Commands) {
+  return Object.fromEntries(
+    Object.entries(params).flatMap(([name, value]) => {
+      const schema = hidden.get(name);
+
+      if (schema !== undefined && value !== undefined) {
+        return [[name, parseHidden(name, schema, value)]];
+      }
+
+      return Object.hasOwn(commands, name) ? [[name, value]] : [];
+    }),
+  );
 }
 
 // Models that get the full description. Others get the compact one.

@@ -16,10 +16,10 @@ const BASE_DELAY_MS = 200;
 // A server that asks for a longer wait fails the call instead.
 const MAX_RETRY_AFTER_MS = 30_000;
 
-const ARCHITECTURES: Record<string, string> = { x64: "x86_64", arm64: "arm64" };
+const ARCHITECTURES = new Map([["x64", "x86_64"]]);
 
-function isMissing(error: unknown): boolean {
-  return error instanceof Error && "code" in error && error.code === "ENOENT";
+function isMissing(cause: unknown): boolean {
+  return cause instanceof Error && "code" in cause && cause.code === "ENOENT";
 }
 
 function osRelease(): Record<string, string> {
@@ -90,7 +90,7 @@ let userAgent: Promise<string> | undefined;
 async function buildUserAgent(): Promise<string> {
   const version = await codexClientVersion();
 
-  return `${ORIGINATOR}/${version} (${operatingSystem()}; ${ARCHITECTURES[arch()] ?? arch()}) ${terminal()}`;
+  return `${ORIGINATOR}/${version} (${operatingSystem()}; ${ARCHITECTURES.get(arch()) ?? arch()}) ${terminal()}`;
 }
 
 // Failures aren't cached.
@@ -103,7 +103,7 @@ function codexUserAgent(): Promise<string> {
   return userAgent;
 }
 
-export interface TurnMetadata {
+interface TurnMetadata {
   session_id: string;
   thread_id: string;
   turn_id: string | undefined;

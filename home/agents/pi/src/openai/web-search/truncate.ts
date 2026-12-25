@@ -75,6 +75,7 @@ function truncateBytes(text: string, maxBytes: number): string {
   }
 
   const [head, tail] = keepEnds(bytes, maxBytes);
+
   // Codex counts Rust chars, which are code points.
   const removed = Array.from(
     bytes.subarray(head.length, bytes.length - tail.length).toString(),

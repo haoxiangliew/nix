@@ -6,7 +6,7 @@ export type Pattern = readonly (readonly [value: number, mask: number])[];
 
 // Locals are addressed from SP or from the frame pointer. When the prologue that sets x29 is
 // outside the tracked words, FP-relative offsets are kept on their own "frame" base.
-export type Arm64Base = "stack" | "frame";
+type Arm64Base = "stack" | "frame";
 
 export interface Arm64Value {
   kind: "integer" | "address" | Arm64Base;
