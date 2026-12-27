@@ -162,6 +162,9 @@ let
       $out/src/delivery-observer.ts \
       $out/src/shared-sandbox-core.ts \
       --replace-fail 'process.execPath' '"${lib.getExe pkgs.unstable.bun}"'
+    # npm's config loader needs Node.
+    substituteInPlace $out/runtime-client/src/startup/stage-local.mjs \
+      --replace-fail 'process.execPath' '"${lib.getExe pkgs.nodejs}"'
     # A watch launch replies after its first check, which can take 15 seconds.
     substituteInPlace $out/src/shared-work-client.mjs \
       --replace-fail 'subagentLaunch ? 120_000 : 5000' 'subagentLaunch ? 120_000 : trackLaunchOutcome ? 20_000 : 5000'
@@ -389,7 +392,8 @@ in
       }
       {
         # The installer upgrades the running server after its tasks finish.
-        # Without a running server, the upgrade never completes and blocks startup.
+        # A stopped server can't start a new build until the installer activates it.
+        # Without a running server or activation.json, the upgrade never completes and blocks startup.
         # Task runners need ps from /bin.
         activation.upgradePiBetterServer =
           let
@@ -402,7 +406,7 @@ in
             ];
           in
           lib.hm.dag.entryAfter [ "linkGeneration" "orderPiPackages" ] ''
-            if [[ -S ${lib.escapeShellArg agentDir}/server/pi-server.sock ]] \
+            if [[ -S ${lib.escapeShellArg agentDir}/server/pi-server.sock || -e ${lib.escapeShellArg agentDir}/server/activation.json ]] \
               && [[ -z ''${oldGenPath-} || ! "$oldGenPath"/home-files/${lib.escapeShellArg target} -ef ${backgroundTasks} ]]; then
               run env PI_CODING_AGENT_DIR=${lib.escapeShellArg agentDir} \
                 PATH="${tools}:$PATH:/usr/bin:/bin" \
