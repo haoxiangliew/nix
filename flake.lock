@@ -90,11 +90,11 @@
     "codex": {
       "flake": false,
       "locked": {
-        "lastModified": 1798162679,
-        "narHash": "sha256-EP095lsLoWSrkvb74N4aaGsInWxObwbMOJwfvI8zlHk=",
+        "lastModified": 1798334338,
+        "narHash": "sha256-nRJiFZHEg/JxcxBPD5AyT9W+6U+SsbWnyT4uWM6hs/Y=",
         "owner": "openai",
         "repo": "codex",
-        "rev": "f8cc658d4616a071489aa0d2d67a04b57cb20412",
+        "rev": "cc0c91dddb3385d6cf7c2c26fe0ab48e3932cbf4",
         "type": "github"
       },
       "original": {
@@ -348,11 +348,11 @@
         "systems": "systems"
       },
       "locked": {
-        "lastModified": 1798245302,
-        "narHash": "sha256-3A6wskfuXU1Dugv+0Gszlv8JIgfxgqEwDyc6IuLw0X8=",
+        "lastModified": 1798332555,
+        "narHash": "sha256-9G7V9HRwMsZO79LJRXl+Z8XBHCdIEbzKtrj096yNwtk=",
         "owner": "numtide",
         "repo": "llm-agents.nix",
-        "rev": "a83a6b434d3ab1083723be6a6da99790f0fcf6bd",
+        "rev": "b16fbfcb98be40b56e1728dba37f5736d5346565",
         "type": "github"
       },
       "original": {
