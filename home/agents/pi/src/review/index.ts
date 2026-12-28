@@ -520,7 +520,7 @@ export function createReviewLoop(pi: ExtensionAPI, upstream: Upstream) {
   }
 
   function nextCollectAction(loop: Loop): Action {
-    if (!loop.history.at(-1)?.findings?.length) {
+    if (loop.plan?.verdict === "correct" || !loop.history.at(-1)?.findings?.length) {
       return { next: "recap" };
     }
 

@@ -182,11 +182,11 @@ Shows a recap when pi is idle. `/recap` shows it now. Each recap costs one model
 
 Omit `prompt` to open the editor, then pick a mode:
 
-| Mode                  | Effect                                                           |
-| --------------------- | ---------------------------------------------------------------- |
-| Review Once           | List the findings                                                |
-| Review & Fix Loop     | Fix the findings and review again until the verdict is `correct` |
-| Review & Collect Loop | Review again as if the findings were fixed, then list them all   |
+| Mode                  | Effect                                                                                        |
+| --------------------- | --------------------------------------------------------------------------------------------- |
+| Review Once           | List the findings                                                                             |
+| Review & Fix Loop     | Fix the findings and review again until the verdict is `correct`                              |
+| Review & Collect Loop | Review again as if the findings were fixed until the verdict is `correct`, then list them all |
 
 Messages steer the current step.
 
