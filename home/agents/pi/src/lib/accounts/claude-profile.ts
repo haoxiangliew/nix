@@ -1,8 +1,7 @@
-import { createHash } from "node:crypto";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 
-import { awaitAbort, cached } from "../core/index.ts";
+import { awaitAbort, cached, sha256 } from "../core/index.ts";
 
 export const CLAUDE_PROFILE_URL = "https://api.anthropic.com/api/oauth/profile";
 
@@ -68,10 +67,8 @@ const profiles = new Map<string, Promise<ClaudeProfile>>();
 
 // Refreshed tokens fetch the profile again.
 export function readClaudeProfile(token: string, signal?: AbortSignal): Promise<ClaudeProfile> {
-  const key = createHash("sha256").update(token).digest("hex");
-
   return awaitAbort(
-    cached(profiles, key, () => fetchProfile(token)),
+    cached(profiles, sha256(token), () => fetchProfile(token)),
     signal,
   );
 }

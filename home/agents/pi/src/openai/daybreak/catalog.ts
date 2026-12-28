@@ -4,14 +4,13 @@ import {
   type ExtensionAPI,
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { createHash } from "node:crypto";
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 
 import { codexAccount, codexModels, type CodexModel } from "../../lib/accounts/index.ts";
-import { errorMessage, offline, writePrivateFile } from "../../lib/core/index.ts";
+import { errorMessage, offline, sha256, writePrivateFile } from "../../lib/core/index.ts";
 import { codexModel, PROVIDER } from "../codex.ts";
 
 // Highest first. Codex prefers Blue.
@@ -108,10 +107,6 @@ function persist(ctx: ExtensionContext, write: () => void): void {
   }
 }
 
-function scopeOf(account: string): string {
-  return createHash("sha256").update(account).digest("hex");
-}
-
 function catalogPrograms(models: ReadonlyMap<string, CodexModel>): Programs {
   return new Map(
     [...models].flatMap(([id, entry]) => {
@@ -206,7 +201,7 @@ export function daybreakCatalog(pi: ExtensionAPI): DaybreakCatalog {
     let scope: string;
 
     try {
-      scope = scopeOf(await codexAccount(ctx, model));
+      scope = sha256(await codexAccount(ctx, model));
     } catch {
       // No openai-codex login.
       show(ctx, undefined);

@@ -86,7 +86,7 @@ declare global {
   var piCodexCatalogV4: Shared | undefined;
 }
 
-function accountId(token: string): string {
+export function chatgptAccountId(token: string): string {
   return chatgptClaim(token, AccountId, "ChatGPT account ID").chatgpt_account_id;
 }
 
@@ -160,7 +160,7 @@ export async function codexRequest(
     throw new Error("openai-codex has no login");
   }
 
-  const account = accountId(auth.apiKey);
+  const account = chatgptAccountId(auth.apiKey);
   const headers = new Headers();
 
   for (const [name, value] of Object.entries(auth.headers ?? {})) {

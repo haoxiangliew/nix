@@ -4,6 +4,8 @@ export * from "./fetch.ts";
 
 export * from "./files.ts";
 
+export * from "./hash.ts";
+
 export * from "./lines.ts";
 
 export * from "./models.ts";

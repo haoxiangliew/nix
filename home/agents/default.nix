@@ -797,7 +797,7 @@ in
           "compaction.ts" = ./pi/src/compaction.ts;
           "recap.ts" = ./pi/src/recap.ts;
           "prompt-suggestion.ts" = ./pi/src/prompt-suggestion.ts;
-          "mcp-ancestors.ts" = ./pi/src/mcp-ancestors.ts;
+          "mcp-servers" = ./pi/src/mcp-servers;
           "review" = review;
           "node_modules" = nodeModules {
             packages = lib.attrNames (lib.importJSON ./pi/package.json).dependencies;
