@@ -25,7 +25,6 @@ import {
 // From Codex's hosted_plugin_runtime_mcp_server_config.
 const APPS_URL = "https://chatgpt.com/backend-api/ps/mcp";
 
-// Removed before sending.
 const APP_HEADER = "x-pi-chatgpt-app";
 
 const SAVED_TTL_MS = 60 * 60_000;
@@ -53,7 +52,7 @@ type Saved = Static<typeof Saved>;
 type Report = (message: string) => void;
 
 const TOOLS_POLICY: RefreshPolicy<Tool[]> = {
-  name: "The ChatGPT app list",
+  name: "The ChatGPT connector list",
   ttlMs: 5 * 60_000,
   retryMs: 30_000,
   maxAgeMs: 60 * 60_000,
@@ -66,7 +65,7 @@ declare global {
 
 const savedPath = () => join(getAgentDir(), "extensions", "hosted-mcp", "chatgpt-apps.json");
 
-function appHeaders(token: string): Record<string, string> {
+function appHeaders(token: string) {
   return {
     "ChatGPT-Account-ID": chatgptAccountId(token),
     "X-OpenAI-Product-Sku": "codex",
@@ -88,13 +87,13 @@ async function fetchTools(token: string): Promise<Tool[]> {
   });
 
   if (!response.ok) {
-    throw new Error(`the ChatGPT app list returned HTTP ${response.status}`);
+    throw new Error(`the ChatGPT connector list returned HTTP ${response.status}`);
   }
 
   const body: unknown = await response.json();
 
   if (!Value.Check(ToolList, body)) {
-    throw new Error("the ChatGPT app list has an unexpected format");
+    throw new Error("the ChatGPT connector list has an unexpected format");
   }
 
   // synthetic_link marks apps the account hasn't connected.
@@ -161,17 +160,16 @@ async function connectedApps(token: string, fresh: boolean, report: Report): Pro
   try {
     saved = readSaved();
   } catch (cause) {
-    report(`Couldn't read the saved ChatGPT apps: ${errorMessage(cause)}`);
+    report(`Couldn't read the saved ChatGPT connectors: ${errorMessage(cause)}`);
   }
 
   if (saved?.scope !== sha256(chatgptAccountId(token))) {
     return downloadApps(token);
   }
 
-  // Startup doesn't wait for the download.
   if (Date.now() - saved.savedAt >= SAVED_TTL_MS) {
     void downloadApps(token).catch((cause: unknown) =>
-      report(`Couldn't refresh the ChatGPT apps: ${errorMessage(cause)}`),
+      report(`Couldn't refresh the ChatGPT connectors: ${errorMessage(cause)}`),
     );
   }
 
@@ -200,7 +198,7 @@ export async function chatgptServers(
         url: APPS_URL,
         auth: { provider: "openai-codex" },
         headers: { ...appHeaders(token), [APP_HEADER]: app },
-        description: `The ${app.replaceAll("_", " ")} app of your ChatGPT account`,
+        description: `The ${app.replaceAll("_", " ")} connector of your ChatGPT account`,
         enabled: false,
       },
     ]),
@@ -208,11 +206,13 @@ export async function chatgptServers(
 }
 
 function listRequest(init: RequestInit | undefined): Static<typeof ListRequest> | undefined {
-  if (typeof init?.body !== "string") {
+  const body = init?.body;
+
+  if (!Value.Check(Type.String(), body)) {
     return undefined;
   }
 
-  const message: unknown = JSON.parse(init.body);
+  const message: unknown = JSON.parse(body);
 
   return Value.Check(ListRequest, message) ? message : undefined;
 }

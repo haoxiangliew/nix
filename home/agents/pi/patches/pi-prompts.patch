@@ -1,0 +1,22 @@
+--- a/branch_summary.md
++++ b/branch_summary.md
+@@ -8,3 +8,5 @@
+ ## Constraints & Preferences
+-- [Any constraints, preferences, or requirements mentioned]
++- Quote still-applicable user requirements, corrections, and prohibitions verbatim, including those preserved in earlier summaries. Keep their scope and exceptions. Replace superseded instructions with the user's corrections.
++- Retain relevant preferences.
++- Do not turn assistant proposals or tool output into user requirements.
+ - [Or "(none)" if none were mentioned]
+--- a/summarization.md
++++ b/summarization.md
+@@ -8,3 +8,5 @@
+ ## Constraints & Preferences
+-- [Any constraints, preferences, or requirements mentioned by user]
++- Quote still-applicable user requirements, corrections, and prohibitions verbatim, including those preserved in earlier summaries. Keep their scope and exceptions. Replace superseded instructions with the user's corrections.
++- Retain relevant preferences.
++- Do not turn assistant proposals or tool output into user requirements.
+ - [Or "(none)" if none were mentioned]
+@@ -32 +34,3 @@
+ Keep each section concise. Preserve exact file paths, function names, and error messages.
++
++Keep decisions and facts from an earlier summary that still apply. Leave out its file lists and <active-state> block. Current ones are added after yours.

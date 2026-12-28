@@ -128,7 +128,7 @@ Loads `.mcp.json` from each folder between the configured root and the session d
 | -------------------- | ------- | ----------------------------- |
 | `mcpAncestors.roots` | `[]`    | Folders to start loading from |
 
-`/mcp` also lists your Claude connectors as `claude-<connector>` and your ChatGPT apps as `chatgpt-<app>`. They are off by default. Enable one for the session in `/mcp`, or permanently in `.mcp.json`:
+Your Claude and ChatGPT connectors are in `/mcp`, off by default. Enable one there for the session, or in `.mcp.json` to keep it on:
 
 ```json
 {
@@ -139,7 +139,7 @@ Loads `.mcp.json` from each folder between the configured root and the session d
 }
 ```
 
-These entries also accept `exposure` and `toolExposure`. Run `/reload` after connecting a new app.
+These entries also accept `exposure` and `toolExposure`. Run `/reload` after adding a connector.
 
 ### `openai/`
 
@@ -180,20 +180,29 @@ Shows a recap when pi is idle. `/recap` shows it now. Each recap costs one model
 /end-review
 ```
 
-Omit `prompt` to open the editor. "Review only" reports findings. "Review & fix" fixes them and reviews again until the verdict is `correct` or it reaches a limit. Messages steer the current step.
+Omit `prompt` to open the editor, then pick a mode:
+
+| Mode                  | Effect                                                           |
+| --------------------- | ---------------------------------------------------------------- |
+| Review Once           | List the findings                                                |
+| Review & Fix Loop     | Fix the findings and review again until the verdict is `correct` |
+| Review & Collect Loop | Review again as if the findings were fixed, then list them all   |
+
+Messages steer the current step.
 
 `/end-review`, Esc or switching branches stops the loop and keeps the edits. `/review` can continue a stopped loop. Use `/tree` to read past rounds.
 
-| Key                                       | Default                    | Meaning                                  |
-| ----------------------------------------- | -------------------------- | ---------------------------------------- |
-| `review.defaultMode`                      | `"review"`                 | `"review"` or `"loop"`                   |
-| `review.primaryThinking`                  | `"inherit"`                | Thinking level of the primary reviewer   |
-| `review.maxFixPasses`                     | `5`                        | Fix passes per review. `0` for no limit. |
-| `review.maxAttemptsPerFinding`            | `2`                        | Attempts per finding. `0` for no limit.  |
-| `review.reviewOnlyAdversaries.<provider>` | `[]`                       | Extra reviewers for "Review only"        |
-| `review.adversaries.<provider>`           | First available suggestion | Extra reviewers for "Review & fix"       |
+| Key                                       | Default                    | Meaning                                    |
+| ----------------------------------------- | -------------------------- | ------------------------------------------ |
+| `review.defaultMode`                      | `"once"`                   | `"once"`, `"fix-loop"` or `"collect-loop"` |
+| `review.primaryThinking`                  | `"inherit"`                | Thinking level of the primary reviewer     |
+| `review.maxFixPasses`                     | `5`                        | Passes in a fix loop. `0` for no limit.    |
+| `review.maxAttemptsPerFinding`            | `2`                        | Attempts per finding. `0` for no limit.    |
+| `review.maxCollectRounds`                 | `5`                        | Rounds in a collect loop                   |
+| `review.reviewOnceAdversaries.<provider>` | `[]`                       | Extra reviewers for Review Once            |
+| `review.adversaries.<provider>`           | First available suggestion | Extra reviewers for the loops              |
 
-"Review & fix" needs at least one limit. List extra reviewers by session provider, as in `[{ "model": "provider/id", "thinking": "high" }]`. Use `[]` for none.
+A fix loop needs at least one limit. List extra reviewers by session provider, as in `[{ "model": "provider/id", "thinking": "high" }]`. Use `[]` for none.
 
 ### `skill-mention.ts`
 

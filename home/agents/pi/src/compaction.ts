@@ -67,6 +67,7 @@ import {
   oneLine,
   piSettings,
 } from "./lib/core/index.ts";
+import { piPrompt } from "./lib/pi/index.ts";
 
 type AgentMessage = ContextWithSystemEvent["messages"][number];
 
@@ -176,77 +177,11 @@ interface FittedFork {
   fitted: ReturnType<typeof fitWindow>;
 }
 
-const USER_CONSTRAINTS = `- Quote still-applicable user requirements, corrections, and prohibitions verbatim, including those preserved in earlier summaries. Keep their scope and exceptions. Replace superseded instructions with the user's corrections.
-- Retain relevant preferences.
-- Do not turn assistant proposals or tool output into user requirements.
-- [Or "(none)" if none were mentioned]`;
+const SUMMARIZATION_PROMPT = piPrompt("summarization");
 
-const SUMMARIZATION_PROMPT = `The messages above are a conversation to summarize. Create a structured context checkpoint summary that another LLM will use to continue the work.
+const BRANCH_SUMMARY_PROMPT = piPrompt("branch_summary");
 
-Use this EXACT format:
-
-## Goal
-[What is the user trying to accomplish? Can be multiple items if the session covers different tasks.]
-
-## Constraints & Preferences
-${USER_CONSTRAINTS}
-
-## Progress
-### Done
-- [x] [Completed tasks/changes]
-
-### In Progress
-- [ ] [Current work]
-
-### Blocked
-- [Issues preventing progress, if any]
-
-## Key Decisions
-- **[Decision]**: [Brief rationale]
-
-## Next Steps
-1. [Ordered list of what should happen next]
-
-## Critical Context
-- [Any data, examples, or references needed to continue]
-- [Or "(none)" if not applicable]
-
-Keep each section concise. Preserve exact file paths, function names, and error messages.
-
-Keep decisions and facts from an earlier summary that still apply. Leave out its file lists and <active-state> block. Current ones are added after yours.`;
-
-const BRANCH_SUMMARY_PROMPT = `Create a structured summary of this conversation branch for context when returning later.
-
-Use this EXACT format:
-
-## Goal
-[What was the user trying to accomplish in this branch?]
-
-## Constraints & Preferences
-${USER_CONSTRAINTS}
-
-## Progress
-### Done
-- [x] [Completed tasks/changes]
-
-### In Progress
-- [ ] [Work that was started but not finished]
-
-### Blocked
-- [Issues preventing progress, if any]
-
-## Key Decisions
-- **[Decision]**: [Brief rationale]
-
-## Next Steps
-1. [What should happen next to continue this work]
-
-Keep each section concise. Preserve exact file paths, function names, and error messages.`;
-
-const BRANCH_SUMMARY_PREAMBLE = `The user explored a different conversation branch before returning here.
-Summary of that exploration:
-
-`;
+const BRANCH_SUMMARY_PREAMBLE = piPrompt("branch_summary_preamble");
 
 // The fork keeps the session's tools, unlike pi's summarizer.
 const NO_TOOLS = "Do not call any tools. Reply with only the requested text.";

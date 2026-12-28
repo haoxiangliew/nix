@@ -128,7 +128,6 @@ function checkRun(record: SubagentRecord) {
 
 interface Verdict {
   content: string;
-  // Findings each adversary still raises after the replies.
   raised: Raised[];
 }
 

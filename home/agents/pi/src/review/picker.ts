@@ -13,6 +13,7 @@ import { matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tu
 import { Type, type Static } from "typebox";
 
 import { loadOrReport, modelKey, saveSetting } from "../lib/core/index.ts";
+import { Mode } from "./state.ts";
 
 const levels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
@@ -32,7 +33,7 @@ const Presets = Type.Record(Type.String(), Type.Array(Adversary), { default: {} 
 
 const Config = Type.Object(
   {
-    defaultMode: Type.Enum(["review", "loop"], { default: "review" }),
+    defaultMode: Mode,
     primaryThinking: Type.Enum(thinkingLevels, { default: "inherit" }),
     maxFixPasses: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER, default: 5 }),
     maxAttemptsPerFinding: Type.Integer({
@@ -40,15 +41,26 @@ const Config = Type.Object(
       maximum: Number.MAX_SAFE_INTEGER,
       default: 2,
     }),
+    maxCollectRounds: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER, default: 5 }),
     adversaries: Presets,
-    reviewOnlyAdversaries: Presets,
+    reviewOnceAdversaries: Presets,
   },
   { additionalProperties: false, default: {} },
 );
 
 type Config = Static<typeof Config>;
 
-type FixLimits = Pick<Config, "maxFixPasses" | "maxAttemptsPerFinding">;
+const modes: [Mode, string][] = [
+  ["once", "Review Once"],
+  ["fix-loop", "Review & Fix Loop"],
+  ["collect-loop", "Review & Collect Loop"],
+];
+
+type Preset = "once" | "loop";
+
+function presetOf(mode: Mode): Preset {
+  return mode === "once" ? "once" : "loop";
+}
 
 const fable: Adversary = { model: "anthropic/claude-fable-5-2" };
 
@@ -69,8 +81,10 @@ function cycle(
   return next === session ? "inherit" : next;
 }
 
-function validLimits(config: FixLimits) {
-  return config.maxFixPasses > 0 || config.maxAttemptsPerFinding > 0;
+function validLimits(config: Config) {
+  return (
+    config.defaultMode !== "fix-loop" || config.maxFixPasses > 0 || config.maxAttemptsPerFinding > 0
+  );
 }
 
 type Catalog = Map<string, string>;
@@ -131,7 +145,25 @@ function chooseModel(ctx: ExtensionContext, excluded: Set<string>, current?: str
   );
 }
 
-type Row = "mode" | "primary" | "maxFixPasses" | "maxAttemptsPerFinding" | "start" | number;
+type Limit = "maxFixPasses" | "maxAttemptsPerFinding" | "maxCollectRounds";
+
+const limits: Record<Mode, Limit[]> = {
+  once: [],
+  "collect-loop": ["maxCollectRounds"],
+  "fix-loop": ["maxFixPasses", "maxAttemptsPerFinding"],
+};
+
+const limitLabels: Record<Limit, string> = {
+  maxFixPasses: "Max passes",
+  maxAttemptsPerFinding: "Fixes per issue",
+  maxCollectRounds: "Max rounds",
+};
+
+type Row = "mode" | "primary" | Limit | "start" | number;
+
+function isLimit(row: Row): row is Limit {
+  return !isModel(row) && row in limitLabels;
+}
 
 function isModel(row: Row): row is number {
   return Number.isInteger(row);
@@ -143,7 +175,7 @@ function rowHints(row: Row, others: Adversary[]) {
   }
 
   if (row === "mode") {
-    return ["Enter toggle"];
+    return ["Enter switch mode"];
   }
 
   if (isModel(row) && !others[row]) {
@@ -173,22 +205,22 @@ async function pickSettings(
   let catalog = readCatalog();
   const name = catalog.get(primary) ?? primary;
   const candidates = suggestions.get(provider) ?? [fable, astra];
-  const presets = { review: config.reviewOnlyAdversaries, loop: config.adversaries };
+  const presets = { once: config.reviewOnceAdversaries, loop: config.adversaries };
 
-  function initial(mode: Config["defaultMode"]) {
+  function initial(preset: Preset) {
     const suggested = candidates.find((item) => item.model !== primary && catalog.has(item.model));
-    const fallback = mode === "loop" && suggested ? [suggested] : [];
+    const fallback = preset === "loop" && suggested ? [suggested] : [];
 
-    return structuredClone(presets[mode][provider] ?? fallback).filter(
+    return structuredClone(presets[preset][provider] ?? fallback).filter(
       (item) => item.model !== primary,
     );
   }
 
-  const drafts = { review: initial("review"), loop: initial("loop") };
+  const drafts = { once: initial("once"), loop: initial("loop") };
 
-  let others = drafts[config.defaultMode];
+  let others = drafts[presetOf(config.defaultMode)];
   let row: Row = "start";
-  const changed = new Set<Config["defaultMode"]>();
+  const changed = new Set<Preset>();
 
   function canAdd() {
     return [...catalog.keys()].some(
@@ -203,20 +235,16 @@ async function pickSettings(
       result.push(others.length);
     }
 
-    if (config.defaultMode === "loop") {
-      result.push("maxFixPasses", "maxAttemptsPerFinding");
-    }
-
-    result.push("start");
+    result.push(...limits[config.defaultMode], "start");
 
     return result;
   }
 
   function save() {
-    const mode = config.defaultMode;
+    const preset = presetOf(config.defaultMode);
 
-    if (changed.has(mode)) {
-      presets[mode][provider] = structuredClone(others);
+    if (changed.has(preset)) {
+      presets[preset][provider] = structuredClone(others);
     }
 
     saveSetting("review", config);
@@ -224,8 +252,9 @@ async function pickSettings(
   }
 
   function toggleMode() {
-    config.defaultMode = config.defaultMode === "review" ? "loop" : "review";
-    others = drafts[config.defaultMode];
+    const next = modes.findIndex(([mode]) => mode === config.defaultMode) + 1;
+    config.defaultMode = modes[next % modes.length]![0];
+    others = drafts[presetOf(config.defaultMode)];
     row = "start";
   }
 
@@ -236,20 +265,21 @@ async function pickSettings(
       const target = others[row]!;
       const level = cycle(target.thinking ?? "inherit", session);
       target.thinking = level === "inherit" ? undefined : level;
-      changed.add(config.defaultMode);
+      changed.add(presetOf(config.defaultMode));
     }
   }
 
   function adjust(step: number) {
-    if (row === "maxFixPasses" || row === "maxAttemptsPerFinding") {
-      config[row] = Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, config[row] + step));
+    if (isLimit(row)) {
+      const least = row === "maxCollectRounds" ? 1 : 0;
+      config[row] = Math.min(Number.MAX_SAFE_INTEGER, Math.max(least, config[row] + step));
     }
   }
 
   function editRow(data: string, cursor: number, thinking: boolean) {
     if (matchesKey(data, "backspace") && isModel(row) && others[row]) {
       others.splice(row, 1);
-      changed.add(config.defaultMode);
+      changed.add(presetOf(config.defaultMode));
       row = rows()[cursor] ?? "start";
     } else if (matchesKey(data, "tab")) {
       toggleMode();
@@ -296,18 +326,17 @@ async function pickSettings(
         }
 
         function modeLine(width: number) {
-          const loop = config.defaultMode === "loop";
-          const read = loop ? muted("○ Review only") : accent(theme.bold("● Review only"));
+          const labels = modes.map(([mode, label]) =>
+            mode === config.defaultMode
+              ? theme.fg(mode === "fix-loop" ? "warning" : "accent", theme.bold(`● ${label}`))
+              : muted(`○ ${label}`),
+          );
 
-          const fix = loop
-            ? theme.fg("warning", theme.bold("● Review & fix"))
-            : muted("○ Review & fix");
+          const line = labels.join("  ");
 
-          if (width < 31) {
-            return loop ? fix : read;
-          }
-
-          return read + "    " + fix;
+          return visibleWidth(line) <= width
+            ? line
+            : labels[modes.findIndex(([mode]) => mode === config.defaultMode)]!;
         }
 
         function fields(key: Row, width: number) {
@@ -323,12 +352,8 @@ async function pickSettings(
             return ["Primary", modelLine(primary, name, config.primaryThinking, width)] as const;
           }
 
-          if (key === "maxFixPasses") {
-            return ["Max passes", String(config.maxFixPasses || "Off")] as const;
-          }
-
-          if (key === "maxAttemptsPerFinding") {
-            return ["Fixes per issue", String(config.maxAttemptsPerFinding || "Off")] as const;
+          if (isLimit(key)) {
+            return [limitLabels[key], String(config[key] || "Off")] as const;
           }
 
           return adversaryFields(key, width);
@@ -359,7 +384,7 @@ async function pickSettings(
             "Esc cancel",
           ]);
 
-          if (config.defaultMode === "loop" && !validLimits(config)) {
+          if (!validLimits(config)) {
             lines.unshift("  " + theme.fg("error", "Enable at least one fix limit."));
           }
 
@@ -392,8 +417,8 @@ async function pickSettings(
                     : heading,
                 ),
               );
-            } else if (key === "maxFixPasses") {
-              lines.push("", theme.bold("  Fix limits"));
+            } else if (key === limits[config.defaultMode][0]) {
+              lines.push("", theme.bold("  Limits"));
             } else if (key === "start") {
               lines.push("");
             }
@@ -408,7 +433,7 @@ async function pickSettings(
 
         function activate() {
           if (row === "start") {
-            if (config.defaultMode === "review" || validLimits(config)) {
+            if (validLimits(config)) {
               done("start");
             }
           } else if (isModel(row)) {
@@ -427,7 +452,7 @@ async function pickSettings(
           } else if (keys.matches(data, "tui.select.confirm")) {
             activate();
           } else if (keys.matches(data, "app.models.save")) {
-            if (config.defaultMode === "review" || validLimits(config)) {
+            if (validLimits(config)) {
               save();
             }
           } else if (keys.matches(data, "tui.select.up")) {
@@ -448,10 +473,10 @@ async function pickSettings(
   }
 
   function preferredModel(excluded: Set<string>) {
-    const mode = config.defaultMode;
+    const preset = presetOf(config.defaultMode);
 
     const preferred =
-      presets[mode][provider] ?? presets[mode === "review" ? "loop" : "review"][provider] ?? [];
+      presets[preset][provider] ?? presets[preset === "once" ? "loop" : "once"][provider] ?? [];
 
     return [...preferred, ...candidates].find(
       (item) => catalog.has(item.model) && !excluded.has(item.model),
@@ -470,7 +495,7 @@ async function pickSettings(
 
     if (next) {
       others.push({ ...next });
-      changed.add(config.defaultMode);
+      changed.add(presetOf(config.defaultMode));
       row = action;
 
       return;
@@ -481,7 +506,7 @@ async function pickSettings(
 
     if (model && model !== current?.model) {
       others[action] = { model, thinking: current?.thinking };
-      changed.add(config.defaultMode);
+      changed.add(presetOf(config.defaultMode));
     }
 
     if (model) {
@@ -537,7 +562,7 @@ export async function chooseReview(
   }
 
   const { config, others } = choice;
-  const { primaryThinking, maxFixPasses, maxAttemptsPerFinding } = config;
+  const { primaryThinking, maxFixPasses, maxAttemptsPerFinding, maxCollectRounds } = config;
   checkSelection(ctx, primary, others);
 
   const reviewers = [
@@ -548,9 +573,10 @@ export async function chooseReview(
   return {
     focus,
     reviewers,
-    autoFix: config.defaultMode === "loop",
+    mode: config.defaultMode,
     maxFixPasses,
     maxAttemptsPerFinding,
+    maxCollectRounds,
   };
 }
 

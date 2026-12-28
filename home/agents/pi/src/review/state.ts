@@ -6,6 +6,10 @@ import { Value } from "typebox/value";
 
 import { writePrivateFile } from "../lib/core/index.ts";
 
+export const Mode = Type.Enum(["once", "fix-loop", "collect-loop"], { default: "once" });
+
+export type Mode = Static<typeof Mode>;
+
 const FindingId = Type.String({ pattern: "^[a-z0-9][a-z0-9-]{0,79}$" });
 
 const Dismissal = Type.Object({
@@ -29,7 +33,7 @@ export const Plan = Type.Object({
     "Actionable finding IDs in priority order, including P3s. Exclude dismissals and callouts.",
   ),
   dismissed: Type.Optional(
-    Type.Array(Dismissal, { description: "Other reviewers' findings you will not fix" }),
+    Type.Array(Dismissal, { description: "Other reviewers' findings you reject" }),
   ),
 });
 
@@ -52,13 +56,14 @@ const Round = Type.Object({
 });
 
 const Saved = Type.Object({
-  version: Type.Literal(1),
+  version: Type.Literal(2),
   sessionId: Type.String(),
   focus: Type.String(),
   reviewers: Type.Array(Type.Object({ model: Type.String(), thinking: Thinking })),
-  autoFix: Type.Boolean(),
+  mode: Mode,
   maxFixPasses: Type.Number(),
   maxAttemptsPerFinding: Type.Number(),
+  maxCollectRounds: Type.Number(),
   scope: Type.Object({ text: Type.String(), blocks: Strings }),
   thinking: Thinking,
   attempts: Type.Array(Type.Tuple([Type.String(), Type.Number()])),

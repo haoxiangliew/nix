@@ -1,0 +1,100 @@
+--- a/dist/extensions/mcp/index.js
++++ b/dist/extensions/mcp/index.js
+@@ -734,19 +734,36 @@
+             ...configErrors.map((error) => `config: ${error}`),
+             ...overridden.map((line) => `overridden: ${line}`),
+         ];
+-        const serversMenu = () => ({
+-            title: "MCP servers",
+-            error: notices().join("\n") || undefined,
+-            items: [...servers]
++        const groupRows = () => [...new Set(servers.map((server) => server.entry.config.group))]
++            .filter((group) => group !== undefined)
++            .sort()
++            .map((group) => {
++            const members = servers.filter((server) => server.entry.config.group === group);
++            const enabled = members.filter(isEnabled);
++            const attention = enabled.filter((server) => attentionRank(server) < 2).length;
++            return {
++                // Server names can't contain a colon.
++                value: `group:${group}`,
++                label: `${group} ›`,
++                description: `${enabled.length} of ${members.length} enabled${attention > 0 ? ` · ${attention} need attention` : ""}`,
++            };
++        });
++        const serversMenu = (group) => ({
++            title: group ?? "MCP servers",
++            error: (group === undefined && notices().join("\n")) || undefined,
++            items: servers
++                .filter((server) => server.entry.config.group === group)
+                 .sort((a, b) => attentionRank(a) - attentionRank(b) || a.entry.name.localeCompare(b.entry.name))
+                 .map((server) => ({
+                 value: server.entry.name,
+                 label: server.entry.name,
+                 description: `${describeState(server)} · ${exposureOf(server.entry)} · ${server.entry.override ? "global, project override" : (server.entry.scope ?? server.entry.source)}`,
+-            })),
++            }))
++                .concat(group === undefined ? groupRows() : []),
++            gapBefore: group === undefined ? servers.filter((server) => server.entry.config.group === undefined).length : 0,
+             empty: `No MCP servers configured. Add them to ${resolve(getAgentDir(), "mcp.json")} or .pi/mcp.json.`,
+             confirmLabel: "manage",
+-            cancelLabel: "close",
++            cancelLabel: group === undefined ? "close" : "back",
+         });
+         const serverMenu = (name) => {
+             const server = findServer(name);
+@@ -927,11 +944,15 @@
+             ensureDiscoveryActive(ctx);
+             emitChange();
+         };
+-        const manage = async (ui, ctx) => {
++        const manage = async (ui, ctx, group) => {
+             for (;;) {
+-                const name = await ui.menu(serversMenu, subscribe);
++                const name = await ui.menu(() => serversMenu(group), subscribe);
+                 if (!name)
+                     return;
++                if (name.startsWith("group:")) {
++                    await manage(ui, ctx, name.slice("group:".length));
++                    continue;
++                }
+                 for (;;) {
+                     const action = await ui.menu(() => serverMenu(name), subscribe);
+                     const server = findServer(name);
+--- a/dist/extensions/mcp/ui.js
++++ b/dist/extensions/mcp/ui.js
+@@ -21,6 +21,25 @@
+     return container;
+ }
+ const MAX_VISIBLE_ITEMS = 12;
++function addGap(list, index) {
++    const render = list.render.bind(list);
++    const handleMouse = list.handleMouse.bind(list);
++    const gapRow = () => {
++        const { startIndex, endIndex } = list.getVisibleRange();
++        return index > startIndex && index < endIndex ? index - startIndex : undefined;
++    };
++    list.render = (width) => {
++        const lines = render(width);
++        const row = gapRow();
++        return row === undefined ? lines : lines.toSpliced(row, 0, "");
++    };
++    list.handleMouse = (event) => {
++        const row = gapRow();
++        if (event.type === "wheel" || row === undefined || event.y < row)
++            return handleMouse(event);
++        return event.y === row ? undefined : handleMouse({ ...event, y: event.y - 1 });
++    };
++}
+ export class McpManagerView {
+     tui;
+     theme;
+@@ -89,6 +108,8 @@
+                     return;
+                 }
+                 const list = new SelectList(menu.items, Math.min(menu.items.length, MAX_VISIBLE_ITEMS), getSelectListTheme());
++                if (menu.gapBefore)
++                    addGap(list, menu.gapBefore);
+                 const index = menu.items.findIndex((item) => item.value === wanted);
+                 if (index !== -1)
+                     list.setSelectedIndex(index);

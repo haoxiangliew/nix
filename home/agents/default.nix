@@ -219,10 +219,28 @@ let
     '';
   };
 
+  # Pi doesn't export these prompts.
+  piPrompts = pkgs.applyPatches {
+    name = "pi-prompts";
+    src = pkgs.runCommand "pi-prompts-source" { } ''
+      mkdir $out
+      cd ${pkgs.llm-agents.pi.src}/dist/core/compaction
+      extract() {
+        sed -n "/^const $2 = \`/,/\`;$/p" "$1" | sed "1s/^const $2 = \`//; \$s/\`;$//" > "$out/$3.md"
+        [ -s "$out/$3.md" ]
+      }
+      extract compaction.js SUMMARIZATION_PROMPT summarization
+      extract branch-summarization.js BRANCH_SUMMARY_PROMPT branch_summary
+      extract branch-summarization.js BRANCH_SUMMARY_PREAMBLE branch_summary_preamble
+    '';
+    patches = [ ./pi/patches/pi-prompts.patch ];
+  };
+
   extensionLib = pkgs.runCommand "pi-extension-lib" { } ''
     cp -r ${./pi/src/lib} $out
     chmod -R u+w $out
     cp ${codexPrompts}/*.md $out/codex
+    cp ${piPrompts}/*.md $out/pi
   '';
 
   subagents = pkgs.applyPatches {
@@ -246,8 +264,9 @@ let
   '';
 
   piPackage = pkgs.llm-agents.pi.overrideAttrs (old: {
-    # Patch pi-mcp after npm install and before pi embeds it.
+    # Runs before the binary embeds these files.
     preInstall = ''
+      patch -p1 < ${./pi/patches/mcp-groups.patch}
       transport=$(grep -rlF 'MCP JSON response exceeds' node_modules/@earendil-works/pi-mcp/dist --include='*.js')
       substituteInPlace "$transport" \
         --replace-fail \
@@ -323,7 +342,7 @@ let
     '';
   };
 
-  talkPrompt = "Suggest changes without making them. Read files and run only commands that do not create, edit or delete files.";
+  talkPrompt = "Suggest changes without making them. You may read files and run commands that change nothing, locally or remotely.";
 
   integrationAgents = {
     claude-code = {

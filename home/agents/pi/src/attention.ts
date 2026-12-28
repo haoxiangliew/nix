@@ -23,7 +23,7 @@ const HERDR_TIMEOUT_MS = 2000;
 
 const ASK_TOOL = "ask_user_question";
 
-const ASK_RULE = `Use ${ASK_TOOL} only for unresolved choices you cannot make yourself. Explain the options and recommend one before asking. Show drafts and diffs in chat, then stop. Do not ask whether to apply them or end a turn with a question in chat.`;
+const ASK_RULE = `Use ${ASK_TOOL} only for unresolved choices you cannot make yourself. Explain the options and recommend one before asking. When the user asks for a draft or diff, show it in chat, then stop. Do not ask whether to apply it or end a turn with a question in chat.`;
 
 const paneId = multiplexer === "herdr" ? process.env.HERDR_PANE_ID : undefined;
 

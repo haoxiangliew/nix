@@ -172,7 +172,7 @@
 +				const result = await keepFiles(() => ctx.navigateTree(originId, { summarize: false }));
 @@ -1553 +1476 @@
 -		const summaryResult = await navigateWithSummary(ctx, originId, options.showSummaryLoader ?? false);
-+		const summaryResult = await navigateWithSummary(ctx, originId, options.showSummaryLoader ?? false, action === "returnAndFix" && !!options.beforeFix);
++		const summaryResult = await navigateWithSummary(ctx, originId, options.showSummaryLoader ?? false, !!options.beforeFix);
 @@ -1572 +1495 @@
 -			if (!ctx.ui.getEditorText().trim()) {
 +			if (notifySuccess && !ctx.ui.getEditorText().trim()) {
@@ -189,7 +189,7 @@
 +	});
 +
 +	pi.registerCommand("review", {
-+		description: "Review once or run the review and fix loop",
++		description: "Review once, or loop to fix or collect findings",
 +		handler: async (args, ctx) => {
 +			if (!ctx.hasUI) {
 +				ctx.ui.notify("Review requires interactive mode", "error");

@@ -321,7 +321,16 @@ export default function (pi: ExtensionAPI) {
       }
     }
 
-    register(ctx, new Map([...servers].filter(([name]) => !own.has(name))));
+    // patches/mcp-groups.patch makes each group a submenu of /mcp.
+    register(
+      ctx,
+      new Map(
+        servers
+          .entries()
+          .filter(([name]) => !own.has(name))
+          .map(([name, config]) => [name, { ...config, group: account }]),
+      ),
+    );
   }
 
   pi.on("session_start", async (event, ctx) => {
