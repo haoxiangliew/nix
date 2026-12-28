@@ -41,6 +41,7 @@ interface Upstream {
 const SCOPE_TOOL = "review_scope";
 const VERDICT_TOOL = "review_verdict";
 const FIXES_TOOL = "review_fixes";
+const STEP_TOOLS = [SCOPE_TOOL, VERDICT_TOOL, FIXES_TOOL];
 
 const ExactScope = Type.Object({
   scope: Type.String({
@@ -305,23 +306,21 @@ export function createReviewLoop(pi: ExtensionAPI, upstream: Upstream) {
   let service: SubagentsService | undefined;
   let active: Loop | undefined;
   let picking = false;
+  let toolsUsed = false;
 
-  // Pi rebuilds the active tools from the transcript on each navigation.
+  // Pi resets the tools on navigation. Never turn them off, because that can drop the prompt cache.
   function syncTools() {
+    toolsUsed ||= active !== undefined && (repeats(active) || active.reviewers.length > 1);
+
+    if (!toolsUsed) {
+      return;
+    }
+
     const tools = pi.getActiveTools();
-    const own = [SCOPE_TOOL, VERDICT_TOOL, FIXES_TOOL];
-    const others = tools.filter((name) => !own.includes(name));
+    const missing = STEP_TOOLS.filter((name) => !tools.includes(name));
 
-    const steps = [
-      ...(active && active.reviewers.length > 1 ? [SCOPE_TOOL] : []),
-      ...(active?.mode === "fix-loop" ? [FIXES_TOOL] : []),
-      ...(active && repeats(active) && !waitsForPeers(active) ? [VERDICT_TOOL] : []),
-    ];
-
-    const wanted = [...others, ...steps];
-
-    if (wanted.length !== tools.length || wanted.some((name) => !tools.includes(name))) {
-      pi.setActiveTools(wanted);
+    if (missing.length) {
+      pi.setActiveTools([...tools, ...missing]);
     }
   }
 
@@ -681,8 +680,6 @@ Use this session's review summaries and fix reports plus any missing records bel
       startPeers(loop);
     }
 
-    syncTools();
-
     return [content, scope, repeats(loop) && solo && verdictInstructions]
       .filter(Boolean)
       .join("\n\n");
@@ -873,7 +870,6 @@ Use this session's review summaries and fix reports plus any missing records bel
       model,
       ids: ids?.filter((id) => !known.has(id)),
     }));
-    syncTools();
 
     for (const { model, ids } of loop.raised) {
       if (!ids) {
@@ -1058,8 +1054,13 @@ Use this session's review summaries and fix reports plus any missing records bel
         throw new Error("No review verdict is due.");
       }
 
+      // Ending the turn keeps the review as the last reply.
       if (waitsForPeers(loop)) {
-        throw new Error("Wait for the other reviewers' reports.");
+        return {
+          content: [{ type: "text", text: "Give your verdict after the other reviewers reply." }],
+          details: undefined,
+          terminate: true,
+        };
       }
 
       const running = checksRunning(loop);
