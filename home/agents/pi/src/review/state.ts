@@ -64,7 +64,11 @@ const Saved = Type.Object({
   maxFixPasses: Type.Number(),
   maxAttemptsPerFinding: Type.Number(),
   maxCollectRounds: Type.Number(),
-  scope: Type.Object({ text: Type.String(), blocks: Strings }),
+  scope: Type.Object({
+    text: Type.String(),
+    blocks: Strings,
+    resolved: Type.Optional(Type.String()),
+  }),
   thinking: Thinking,
   attempts: Type.Array(Type.Tuple([Type.String(), Type.Number()])),
   fixed: Strings,

@@ -506,6 +506,7 @@ in
               ask_user_question = "allow";
               skill = "allow";
               review_report = "allow";
+              review_scope = "allow";
               review_verdict = "allow";
               review_fixes = "allow";
 
