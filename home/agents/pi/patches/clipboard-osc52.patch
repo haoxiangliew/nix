@@ -1,0 +1,12 @@
+--- a/dist/utils/clipboard.js
++++ b/dist/utils/clipboard.js
+@@ -87,6 +87,9 @@
+ export async function copyToClipboard(text) {
+     const p = platform();
+     const env = process.env;
++    // wl-copy can hang while the host's desktop is locked.
++    if (env.PI_CLIPBOARD_OSC52 === "1" && emitOsc52(text))
++        return;
+     let copied = false;
+     // Direct writes precede OSC 52 so the terminal cannot race the native writer.
+     // Linux tools retain clipboard selection ownership after this call returns.

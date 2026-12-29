@@ -267,6 +267,7 @@ let
     # Runs before the binary embeds these files.
     preInstall = ''
       patch -p1 < ${./pi/patches/mcp-groups.patch}
+      patch -p1 < ${./pi/patches/clipboard-osc52.patch}
       transport=$(grep -rlF 'MCP JSON response exceeds' node_modules/@earendil-works/pi-mcp/dist --include='*.js')
       substituteInPlace "$transport" \
         --replace-fail \
@@ -723,7 +724,7 @@ in
           theme = "light/dracula-pro";
           terminal.showTerminalProgress = true;
           showHardwareCursor = true;
-          tuiMode = "regular";
+          tuiMode = "fullscreen";
           # Pi runs `npm view`. Bun calls it `bun info`.
           npmCommand = [
             (lib.getExe (

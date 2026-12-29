@@ -6,17 +6,7 @@ import type {
 
 import { contentText } from "@earendil-works/pi-ai";
 import { CustomEditor, sessionEntryToContextMessages } from "@earendil-works/pi-coding-agent";
-import {
-  Container,
-  isKeyRepeat,
-  isViewportTUI,
-  truncateToWidth,
-  wrapTextWithAnsi,
-  type Component,
-  type OverlayHandle,
-  type OverlayOptions,
-  type TUI,
-} from "@earendil-works/pi-tui";
+import { isKeyRepeat, truncateToWidth, wrapTextWithAnsi, type TUI } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 
@@ -55,41 +45,7 @@ function sessionPrompts(ctx: ExtensionContext): string[] {
     .flatMap((message) => (message.role === "user" ? [contentText(message.content, "")] : []));
 }
 
-const END_FRAME = "\x1b[?2026l";
-
-// Pi ends the frame before it moves the cursor back to the editor, so the cursor flickers.
-function keepCursorInFrame(terminal: TUI["terminal"]): void {
-  // The terminal outlives /reload.
-  if (Object.hasOwn(terminal, "write")) {
-    return;
-  }
-
-  const write = terminal.write.bind(terminal);
-
-  terminal.write = (data) => {
-    if (!data.endsWith(END_FRAME)) {
-      write(data);
-
-      return;
-    }
-
-    write(data.slice(0, -END_FRAME.length));
-    queueMicrotask(() => write(END_FRAME));
-  };
-}
-
-// Pi leaves blank rows below the footer when an inline menu shrinks.
 class PromptEditor extends CustomEditor {
-  private bottomBorder = "";
-  private menu: string[] = [];
-  private handle: OverlayHandle | undefined;
-  private measuring = false;
-  private readonly placement = {
-    anchor: "bottom-left",
-    width: "100%",
-    margin: { bottom: 0 },
-    nonCapturing: true,
-  } satisfies OverlayOptions;
   private suggestion = "";
   private readonly keys: KeybindingsManager;
   private readonly dim: (text: string) => string;
@@ -155,50 +111,12 @@ class PromptEditor extends CustomEditor {
     }
   }
 
-  protected override renderBottomBorder(width: number, hiddenLineCount: number): string {
-    this.bottomBorder = super.renderBottomBorder(width, hiddenLineCount);
-
-    return this.bottomBorder;
-  }
-
   override render(width: number): string[] {
     if (this.interjector.hasSteer()) {
       this.showHint(this.tui);
     }
 
-    const lines = this.withSuggestion(super.render(width), width);
-    const end = lines.lastIndexOf(this.bottomBorder) + 1;
-
-    // The background task list renders the editor, so measuring it here would recurse.
-    if (this.measuring) {
-      return lines.slice(0, end);
-    }
-
-    const menu = [this.borderColor("─".repeat(width)), ...lines.slice(end)];
-
-    const below = this.isShowingAutocomplete()
-      ? this.rowsBelow(width, end, menu.length)
-      : undefined;
-
-    if (below === undefined || end === lines.length) {
-      this.hideMenu();
-
-      return lines;
-    }
-
-    this.menu = menu;
-    this.placement.margin.bottom = below + end;
-    this.handle ??= this.tui.showOverlay(
-      { render: () => this.renderMenu(), invalidate() {} },
-      this.placement,
-    );
-
-    return lines.slice(0, end);
-  }
-
-  hideMenu(): void {
-    this.handle?.hide();
-    this.handle = undefined;
+    return this.withSuggestion(super.render(width), width);
   }
 
   private isEmptySubmit(data: string): boolean {
@@ -273,55 +191,6 @@ class PromptEditor extends CustomEditor {
 
     return [top, ...rows, ...rest];
   }
-
-  private renderMenu(): string[] {
-    if (this.slot() !== -1) {
-      return this.menu;
-    }
-
-    // A dialog replaced the editor, so render() can't hide the menu.
-    queueMicrotask(() => this.hideMenu());
-
-    return [];
-  }
-
-  private slot(): number {
-    return this.tui.children.findIndex(
-      (child) =>
-        this.isSameEditor(child) ||
-        (child instanceof Container && child.children.some((nested) => this.isSameEditor(nested))),
-    );
-  }
-
-  // pi-better-background-tasks mounts a Proxy around the editor, so `===` fails.
-  private isSameEditor(component: Component): boolean {
-    return component instanceof PromptEditor && component.placement === this.placement;
-  }
-
-  private rowsBelow(width: number, editorRows: number, menuRows: number): number | undefined {
-    const slot = this.slot();
-
-    if (slot === -1 || isViewportTUI(this.tui)) {
-      return undefined;
-    }
-
-    const rows = (children: Component[]) =>
-      children.reduce((total, child) => total + child.render(width).length, 0);
-
-    this.measuring = true;
-
-    try {
-      const below = rows(this.tui.children.slice(slot + 1));
-      const above = rows(this.tui.children.slice(0, slot));
-
-      const fillsScreen = above + editorRows + below >= this.tui.terminal.rows;
-      const menuFits = menuRows + editorRows + below <= this.tui.terminal.rows;
-
-      return fillsScreen && menuFits ? below : undefined;
-    } finally {
-      this.measuring = false;
-    }
-  }
 }
 
 export default function (pi: ExtensionAPI) {
@@ -346,8 +215,6 @@ export default function (pi: ExtensionAPI) {
     }
 
     ctx.ui.setEditorComponent((tui, theme, keybindings) => {
-      keepCursorInFrame(tui.terminal);
-      editor?.hideMenu();
       editor = new PromptEditor(
         (text) => ctx.ui.theme.fg("dim", text),
         ctx,
@@ -365,7 +232,6 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("session_shutdown", async () => {
-    editor?.hideMenu();
     hint.detach();
   });
 }
