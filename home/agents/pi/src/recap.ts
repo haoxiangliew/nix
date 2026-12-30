@@ -35,8 +35,6 @@ const MAX_NEXT_CHARACTERS = 200;
 
 const MAX_COLUMNS = 100;
 
-const MARGIN = " ";
-
 const PROMPT = codexPrompt("recap");
 
 const Recap = Type.Object({
@@ -55,7 +53,7 @@ function plain(text: string, limit: number): string {
 }
 
 function row(theme: Theme, label: string, text: string, width: number): string[] {
-  const head = `${MARGIN}${label.padEnd("Recap  ".length)}`;
+  const head = ` ${label.padEnd("Recap  ".length)}`;
   const columns = Math.min(width, MAX_COLUMNS) - head.length;
 
   if (columns < head.length) {
@@ -195,7 +193,7 @@ export default function recap(pi: ExtensionAPI) {
         return;
       }
 
-      ctx.ui.setWidget(NAME, [`${MARGIN}Writing a recap…`]);
+      ctx.ui.setWidget(NAME, ["Writing a recap…"]);
 
       try {
         await write(ctx, last.id);

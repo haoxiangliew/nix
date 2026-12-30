@@ -6,7 +6,7 @@ import type {
 import type { SubagentsService } from "@gotgenes/pi-subagents";
 
 import { contentText } from "@earendil-works/pi-ai";
-import { matchesKey } from "@earendil-works/pi-tui";
+import { matchesKey, Text } from "@earendil-works/pi-tui";
 import { getSubagentsService } from "@gotgenes/pi-subagents";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
@@ -367,7 +367,7 @@ export function createReviewLoop(pi: ExtensionAPI, upstream: Upstream) {
   function showNotice(ctx: ExtensionContext) {
     if (active && repeats(active) && active.sessionId === ctx.sessionManager.getSessionId()) {
       const text = "Review loop active, stop with /end-review";
-      ctx.ui.setWidget("review", [ctx.ui.theme.fg("warning", text)]);
+      ctx.ui.setWidget("review", (_tui, theme) => new Text(theme.fg("warning", text), 0, 0));
     }
   }
 
