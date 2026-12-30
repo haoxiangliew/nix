@@ -160,7 +160,7 @@ const TabParam = Type.Optional(
 const RunPlacement = Type.Optional(
   Type.Union([Type.Literal("split"), Type.Literal("tab")], {
     description:
-      "`split` (default) splits your pane, or a pane `tab` or `session` names. `tab` opens a new tab in your session or `session`.",
+      "`split` (default) splits your pane, or the pane that `tab` or `session` selects. `tab` opens a new tab in your session or `session`.",
   }),
 );
 
@@ -193,7 +193,7 @@ const StartParams = Type.Object({
   placement: Type.Optional(
     Type.Union([Type.Literal("split"), Type.Literal("tab"), Type.Literal("worktree")], {
       description:
-        "`split` (default) splits your pane, or a pane `tab` or `session` names. `tab` opens a new tab in your session or `session`. `worktree` opens a git worktree of `cwd`'s repository in its own tab, or splits that tab if it's open.",
+        "`split` (default) splits your pane, or the pane that `tab` or `session` selects. `tab` opens a new tab in your session or `session`. `worktree` opens a git worktree of `cwd`'s repository in its own tab, or splits that tab if it's open.",
     }),
   ),
   session: SessionParam,

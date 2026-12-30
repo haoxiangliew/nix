@@ -216,7 +216,7 @@ function recheckEarlier(loop: Loop) {
   const earlier = loop.history.at(-2)?.findings;
 
   return earlier?.length
-    ? `Review independently first. Then check each finding from the previous review and report it as still present or resolved, with file:line evidence. Keep the ID of a finding that is still present: ${earlier.join(", ")}.`
+    ? `Review independently first. Then check these findings from the previous review: ${earlier.join(", ")}. Report each as still present or resolved, with file:line evidence. Keep the IDs of those still present.`
     : "";
 }
 

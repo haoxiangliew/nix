@@ -1,9 +1,10 @@
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import type { SubagentsService } from "@gotgenes/pi-subagents";
 
-import { stripTerminalSequences, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { getSubagentsService } from "@gotgenes/pi-subagents";
 import { Type, type Static } from "typebox";
+import { Value } from "typebox/value";
 
 import { currentWork } from "./lib/agents/index.ts";
 import { codexPrompt } from "./lib/codex/index.ts";
@@ -11,13 +12,15 @@ import { lastReplyEntry, parseJsonReply, sessionAsker, wroteReply } from "./lib/
 import { errorMessage, loadOrReport } from "./lib/core/index.ts";
 
 const Config = Type.Object(
-  { minutes: Type.Number({ minimum: 0, default: 3 }) },
+  { minutes: Type.Number({ minimum: 0, default: 30 }) },
   { additionalProperties: false, default: {} },
 );
 
 const NAME = "recap";
 
-const MIN_REPLIES = 3;
+const MIN_TURNS = 3;
+
+const MIN_TURNS_BETWEEN = 2;
 
 const PENDING_CHECK_MS = 60_000;
 
@@ -25,6 +28,8 @@ const PENDING_CHECK_MS = 60_000;
 const MAX_SUMMARY_CHARACTERS = 700;
 
 const MAX_NEXT_CHARACTERS = 200;
+
+const MAX_COLUMNS = 100;
 
 const PROMPT = codexPrompt("recap");
 
@@ -35,30 +40,53 @@ const Recap = Type.Object({
 
 type Recap = Static<typeof Recap>;
 
-function plain(text: string, limit: number): string {
-  const line = stripTerminalSequences(text)
-    .replaceAll(/[\p{Cc}\s]+/gu, " ")
-    .trim();
+function plainLines(text: string, limit: number): string[] {
+  const plain = stripTerminalSequences(text).trim();
+  const short = plain.length > limit ? `${plain.slice(0, limit - 1).trimEnd()}…` : plain;
 
-  return line.length > limit ? `${line.slice(0, limit - 1).trimEnd()}…` : line;
+  return short
+    .split("\n")
+    .map((line) => line.replaceAll(/[\p{Cc}\s]+/gu, " ").trim())
+    .filter(Boolean);
 }
 
-function show(ctx: ExtensionContext, { summary, next_action: next }: Recap) {
-  ctx.ui.setWidget(NAME, (_tui, theme) => {
-    const line = (label: string, text: string, limit: number) =>
-      `${theme.fg("accent", label)} ${theme.fg("muted", plain(text, limit))}`;
+function render(theme: Theme, { summary, next_action: next }: Recap, width: number): string[] {
+  const label = `  ${theme.fg("dim", "↳")} ${theme.bold("Recap:")} `;
+  const indent = visibleWidth(label);
+  const [first = "", ...rest] = plainLines(next ?? "", MAX_NEXT_CHARACTERS);
 
-    const lines = [line("Recap", summary, MAX_SUMMARY_CHARACTERS)];
+  const body = [
+    ...plainLines(summary, MAX_SUMMARY_CHARACTERS),
+    ...(first ? [`${theme.bold(theme.fg("accent", "Next:"))} ${first}`, ...rest] : []),
+  ];
 
-    if (next) {
-      lines.push(line("Next", next, MAX_NEXT_CHARACTERS));
-    }
+  if (width < indent * 2) {
+    return [label, ...body].flatMap((line) => wrapTextWithAnsi(line.trim(), Math.max(1, width)));
+  }
 
-    return {
-      render: (width: number) => lines.flatMap((text) => wrapTextWithAnsi(text, width)),
-      invalidate: () => undefined,
-    };
-  });
+  return body
+    .flatMap((line) => wrapTextWithAnsi(line, Math.min(width, MAX_COLUMNS) - indent))
+    .map((line, index) => `${index === 0 ? label : " ".repeat(indent)}${line}`);
+}
+
+function wantsRecap(ctx: ExtensionContext): boolean {
+  const branch = ctx.sessionManager.getBranch();
+  const last = lastReplyEntry(branch);
+
+  const recapped = branch.findLastIndex(
+    (entry) => entry.type === "custom" && entry.customType === NAME,
+  );
+
+  const turns = (from: number) =>
+    branch.slice(from).filter((entry) => entry.type === "message" && entry.message.role === "user")
+      .length;
+
+  return (
+    last !== undefined &&
+    wroteReply(ctx.model, last.message) &&
+    turns(0) >= MIN_TURNS &&
+    (recapped === -1 || turns(recapped) >= MIN_TURNS_BETWEEN)
+  );
 }
 
 export default function recap(pi: ExtensionAPI) {
@@ -67,8 +95,6 @@ export default function recap(pi: ExtensionAPI) {
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   let writing: AbortController | undefined;
-
-  let written: { replyId: string; recap: Recap } | undefined;
 
   let subagents: SubagentsService | undefined;
 
@@ -79,7 +105,7 @@ export default function recap(pi: ExtensionAPI) {
     writing = undefined;
   }
 
-  async function write(ctx: ExtensionContext, replyId: string) {
+  async function write(ctx: ExtensionContext) {
     stop();
 
     const controller = new AbortController();
@@ -94,28 +120,18 @@ export default function recap(pi: ExtensionAPI) {
 
     writing = undefined;
 
-    try {
-      if ("failure" in result) {
-        throw new Error(result.failure);
-      }
-
-      written = { replyId, recap: parseJsonReply(Recap, result.text) };
-      show(ctx, written.recap);
-    } catch (error) {
-      ctx.ui.notify(`Recap failed: ${errorMessage(error)}`, "warning");
+    if ("failure" in result) {
+      throw new Error(result.failure);
     }
-  }
 
-  function clear(ctx: ExtensionContext) {
-    stop();
-    ctx.ui.setWidget(NAME, undefined);
+    pi.appendEntry<Recap>(NAME, parseJsonReply(Recap, result.text));
   }
 
   function schedule(ctx: ExtensionContext, delayMs: number) {
     clearTimeout(timer);
     timer = setTimeout(() => {
       onTimer(ctx).catch((cause: unknown) => {
-        ctx.ui.notify(`Recap failed: ${errorMessage(cause)}`, "error");
+        ctx.ui.notify(`Recap failed: ${errorMessage(cause)}`, "warning");
       });
     }, delayMs);
     timer.unref();
@@ -125,27 +141,18 @@ export default function recap(pi: ExtensionAPI) {
     // Pi doesn't send agent_settled after /compact.
     if (!ctx.isIdle() || currentWork(ctx.sessionManager.getSessionId(), subagents)) {
       schedule(ctx, PENDING_CHECK_MS);
-
-      return;
-    }
-
-    const branch = ctx.sessionManager.getBranch();
-
-    const replies = branch.filter(
-      (entry) => entry.type === "message" && entry.message.role === "assistant",
-    );
-
-    const last = lastReplyEntry(branch);
-
-    if (
-      last &&
-      replies.length >= MIN_REPLIES &&
-      written?.replyId !== last.id &&
-      wroteReply(ctx.model, last.message)
-    ) {
-      await write(ctx, last.id);
+    } else if (wantsRecap(ctx)) {
+      await write(ctx);
     }
   }
+
+  pi.registerEntryRenderer(NAME, (entry, _options, theme) => {
+    const { data } = entry;
+
+    return Value.Check(Recap, data)
+      ? { render: (width) => render(theme, data, width), invalidate: () => undefined }
+      : undefined;
+  });
 
   pi.on("session_start", (_event, ctx) => {
     // Child sessions replace the shared subagent service.
@@ -153,36 +160,39 @@ export default function recap(pi: ExtensionAPI) {
   });
 
   pi.on("agent_settled", (_event, ctx) => {
-    const config = ctx.mode === "tui" ? loadOrReport(ctx, NAME, NAME, Config) : undefined;
+    const minutes = ctx.mode === "tui" ? loadOrReport(ctx, NAME, NAME, Config)?.minutes : undefined;
 
-    if (config && config.minutes > 0) {
-      schedule(ctx, config.minutes * 60_000);
+    if (minutes) {
+      schedule(ctx, minutes * 60_000);
     }
   });
 
-  pi.on("agent_start", (_event, ctx) => clear(ctx));
-  pi.on("session_tree", (_event, ctx) => clear(ctx));
+  pi.on("agent_start", stop);
+  pi.on("session_tree", stop);
   pi.on("model_select", stop);
   pi.on("session_shutdown", stop);
 
   pi.registerCommand("recap", {
     description: "Show a short recap of this session",
     handler: async (_args, ctx) => {
-      const last = lastReplyEntry(ctx.sessionManager.getBranch());
-
-      if (!ctx.isIdle() || !last) {
-        ctx.ui.notify(last ? "Run /recap after pi finishes" : "Nothing to recap yet", "info");
-
-        return;
-      }
-
-      if (written?.replyId === last.id) {
-        show(ctx, written.recap);
+      if (!ctx.isIdle() || !lastReplyEntry(ctx.sessionManager.getBranch())) {
+        ctx.ui.notify(
+          ctx.isIdle() ? "Nothing to recap yet" : "Run /recap after pi finishes",
+          "info",
+        );
 
         return;
       }
 
-      await write(ctx, last.id);
+      ctx.ui.setWidget(NAME, ["Writing a recap…"]);
+
+      try {
+        await write(ctx);
+      } catch (error) {
+        ctx.ui.notify(`Recap failed: ${errorMessage(error)}`, "warning");
+      } finally {
+        ctx.ui.setWidget(NAME, undefined);
+      }
     },
   });
 }

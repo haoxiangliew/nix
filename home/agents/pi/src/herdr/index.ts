@@ -112,7 +112,7 @@ const StartParams = Type.Object({
   placement: Type.Optional(
     Type.Union([Type.Literal("split"), Type.Literal("tab"), Type.Literal("worktree")], {
       description:
-        "`split` splits your pane by default. `tab` opens a tab in your workspace. `worktree` opens a git worktree for `cwd` in a separate workspace in the repository's space.",
+        "`split` (default) splits your pane. `tab` opens a tab in your workspace. `worktree` opens a git worktree for `cwd` in a separate workspace in the repository's space.",
     }),
   ),
   ...WorktreeFields,
@@ -149,7 +149,7 @@ const RunParams = Type.Object({
   ),
   placement: Type.Optional(
     Type.Union([Type.Literal("split"), Type.Literal("tab")], {
-      description: "`split` splits your pane by default. `tab` opens a tab in your workspace.",
+      description: "`split` (default) splits your pane. `tab` opens a tab in your workspace.",
     }),
   ),
   cwd: Type.Optional(Type.String({ description: "Working directory. Default your own." })),

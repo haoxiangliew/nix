@@ -138,7 +138,7 @@ const CAPPED_GATES = new Set(["path", "path_read", "path_write", "external_direc
 const MAIN_AGENT = "";
 
 function denyNote(nextStep: string): string {
-  return `Auto mode denied this, not the user. If the reason names a safer step, take that step instead. Otherwise don't work around it. If you still need this exact action, ${nextStep} Otherwise carry on without it`;
+  return `Auto mode denied this, not the user. If the reason names a safer step, take it. Don't work around the denial. If you still need this exact action, ${nextStep} Otherwise carry on without it`;
 }
 
 // Herdr reports a question in chat as a completed turn.

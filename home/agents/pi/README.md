@@ -171,7 +171,7 @@ Shows a recap when pi is idle. `/recap` shows it now. Each recap costs one model
 
 | Key             | Default | Meaning                                                  |
 | --------------- | ------- | -------------------------------------------------------- |
-| `recap.minutes` | `3`     | Idle minutes before the recap. `0` leaves only `/recap`. |
+| `recap.minutes` | `30`    | Idle minutes before the recap. `0` leaves only `/recap`. |
 
 ### `review/`
 

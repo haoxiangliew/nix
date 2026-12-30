@@ -47,8 +47,10 @@
 +Return only JSON matching this schema: {"type":"object","properties":{"suggestion":{"type":["string","null"]}},"required":["suggestion"],"additionalProperties":false}.
 --- a/recap.md
 +++ b/recap.md
-@@ -11 +11 @@
+@@ -11 +11,3 @@
 -Conversation:
++Cover only the 8 exchanges before this message. Ignore tool output. Use earlier messages only as background.
++
 +Return only JSON matching this schema: {"type":"object","properties":{"summary":{"type":"string","minLength":1,"maxLength":700},"next_action":{"type":["string","null"],"maxLength":200}},"required":["summary","next_action"],"additionalProperties":false}.
 --- a/web_run_compact_description.md
 +++ b/web_run_compact_description.md
