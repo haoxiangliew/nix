@@ -200,7 +200,7 @@ let
 
   codexPrompts = pkgs.applyPatches {
     name = "codex-prompts";
-    src = pkgs.runCommand "codex-prompts-source" { } ''
+    src = pkgs.runCommand "codex-prompts-source" { nativeBuildInputs = [ pkgs.jq ]; } ''
       mkdir $out
       cd ${inputs.codex}/codex-rs
       cp prompts/templates/guardian/{policy,policy_template}.md $out
@@ -209,6 +209,11 @@ let
         | sed '1s/^.*r#"//; $d' > $out/recap.md
       # The patch needs a final newline.
       { cat ${codexPromptSuggestion}; echo; } > $out/prompt_suggestion.md
+      # The search service rejects literature searches with HTTP 403 and image searches with HTTP 429.
+      sed '1,/^---$/d' core/tests/suite/snapshots/all__suite__scenarios__web_search__literature_search_web_run_schema.snap \
+        | jq -e 'del(.properties.literature_search_query, .properties.image_query)' > $out/web_run_schema.json
+      sed -n '/^const STANDARD_PROMPT_MODELS: /,/^];/p' ext/web-search/src/description.rs \
+        | grep -o '"[^"]*"' | jq -s . > $out/web_run_standard_models.json
     '';
     patches = [ ./pi/patches/codex-prompts.patch ];
     postPatch = ''
@@ -239,7 +244,7 @@ let
   extensionLib = pkgs.runCommand "pi-extension-lib" { } ''
     cp -r ${./pi/src/lib} $out
     chmod -R u+w $out
-    cp ${codexPrompts}/*.md $out/codex
+    cp ${codexPrompts}/*.{md,json} $out/codex
     cp ${piPrompts}/*.md $out/pi
   '';
 
