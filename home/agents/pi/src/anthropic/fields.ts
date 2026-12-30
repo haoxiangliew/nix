@@ -2,8 +2,15 @@ export const toolDurationsHeader = "x-claude-code-prev-tool-durations";
 
 export const toolsUsedHeader = "x-claude-code-sandy-plover";
 
+export function betaList(value: string | null | undefined): string[] {
+  return (value ?? "")
+    .split(",")
+    .map((beta) => beta.trim())
+    .filter(Boolean);
+}
+
 export function hasBeta(value: string | null | undefined, prefix: string): boolean {
-  return (value ?? "").split(",").some((beta) => beta.trim().startsWith(prefix));
+  return betaList(value).some((beta) => beta.startsWith(prefix));
 }
 
 export function isUuid(value: string): boolean {

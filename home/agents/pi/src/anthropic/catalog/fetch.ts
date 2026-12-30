@@ -8,6 +8,7 @@ import type { ClaudeIdentity } from "../identity/identity.ts";
 import { writePrivateFile } from "../../lib/core/index.ts";
 import { isUuid } from "../fields.ts";
 import { billingFilePath } from "../files.ts";
+import { interactiveUserAgent } from "../identity/interactive.ts";
 
 // Only the interactive CLI fetches the catalog. The `--print` probe never sees its headers.
 const SURFACE = "cc";
@@ -138,17 +139,6 @@ export function catalogScope(identity: ClaudeIdentity): string {
     .digest("hex");
 }
 
-// The interactive CLI uses `cli` instead of the probe's `sdk-cli` entry point.
-function cliUserAgent(identity: ClaudeIdentity): string {
-  if (
-    identity.profile.headers["user-agent"] !== `claude-cli/${identity.version} (external, sdk-cli)`
-  ) {
-    throw new Error("the Claude CLI's user agent format changed");
-  }
-
-  return `claude-cli/${identity.version} (external, cli)`;
-}
-
 function displayName(name: string): string {
   return name.startsWith("Claude ") ? name : `Claude ${name}`;
 }
@@ -253,7 +243,7 @@ async function deniedModels(
 function catalogHeaders(identity: ClaudeIdentity, token: string, etag: string | undefined) {
   const headers = new Headers({
     accept: "application/json, text/plain, */*",
-    "user-agent": cliUserAgent(identity),
+    "user-agent": interactiveUserAgent(identity),
     authorization: `Bearer ${token}`,
     "content-type": "application/json",
     "anthropic-version": "2023-06-01",

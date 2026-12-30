@@ -6,6 +6,7 @@ import { Value } from "typebox/value";
 import { readClaudeProfile, type ClaudeProfile } from "../lib/accounts/index.ts";
 import { requestHeaders, type FetchInput } from "../lib/core/index.ts";
 import {
+  betaList,
   hasBeta,
   isRequestId,
   isUuid,
@@ -18,6 +19,11 @@ import {
 } from "./fields.ts";
 import { attributionFields, attributionText } from "./identity/attribution-fields.ts";
 import { assertCliUnchanged, cliVersion, type ClaudeIdentity } from "./identity/identity.ts";
+import {
+  interactiveAttribution,
+  interactiveUserAgent,
+  withInteractiveBetas,
+} from "./identity/interactive.ts";
 import { threadsBetaPrefix, type TurnFormat } from "./identity/turns.ts";
 import { piAnthropicProvider, readPiIdentity } from "./pi-provider.ts";
 import { assertBillingReady, billingQuotaError } from "./quota.ts";
@@ -83,23 +89,26 @@ function firstUserText(payload: Payload): string {
   return content?.find((block) => block.type === "text")?.text ?? "";
 }
 
-// Turn indices count prompts, not requests. Only human turns advance the prompt index.
-// `claude --print` does not start a human turn.
+// Prompt and turn indices count prompts, not requests.
 function billingBlock(
   ccVersion: string,
   identity: ClaudeIdentity,
   session: BillingSession,
   previousRequest: string | undefined,
 ): string {
-  const fields = attributionFields(identity.profile.attributionText, identity.prefix);
+  const fields = interactiveAttribution(
+    attributionFields(identity.profile.attributionText, identity.prefix),
+    identity,
+  );
+
   const prompts = Math.max(0, session.promptIndex);
-  const promptStep = fields.get("cc_turn_origin") === "human" ? 1 : 0;
 
   const replacements = new Map([
     ["cc_version", ccVersion],
     ["cch", identity.signer.placeholder.subarray(identity.signer.checksumOffset).toString("ascii")],
     ["cc_prompt_id", session.promptId],
-    ["cc_prompt_index", String(Number(fields.get("cc_prompt_index")) + promptStep * prompts)],
+    // The interactive CLI numbers its first prompt 1. Earlier calls keep the probe's 0.
+    ["cc_prompt_index", String(Number(fields.get("cc_prompt_index")) + session.promptIndex + 1)],
     ["cc_turn_index", String(Number(fields.get("cc_turn_index")) + prompts)],
   ]);
 
@@ -142,6 +151,7 @@ async function assertHeaders(
 function tracedHeaders(identity: ClaudeIdentity, session: BillingSession): Headers {
   const fields = attributionFields(identity.profile.attributionText, identity.prefix);
   const metadata = identity.profile.metadataUserId;
+  const agent = interactiveUserAgent(identity);
 
   const values = new Map<string, string>([
     [metadata.session_id!, session.sessionId],
@@ -162,27 +172,19 @@ function tracedHeaders(identity: ClaudeIdentity, session: BillingSession): Heade
       values.set(value, crypto.randomUUID());
     }
 
-    headers.set(name, values.get(value) ?? value);
+    headers.set(name, name === "user-agent" ? agent : (values.get(value) ?? value));
   }
 
   return headers;
 }
 
-function betaHeader(captured: Headers, headers: Headers, withThreads: boolean): string {
-  const betas = new Set(
-    (captured.get("anthropic-beta") ?? "")
-      .split(",")
-      .map((beta) => beta.trim())
-      .filter(Boolean),
-  );
+function mergedBetas(captured: Headers, headers: Headers, withThreads: boolean): string[] {
+  const betas = new Set([
+    ...betaList(captured.get("anthropic-beta")),
+    ...betaList(headers.get("anthropic-beta")),
+  ]);
 
-  for (const beta of (headers.get("anthropic-beta") ?? "").split(",")) {
-    if (beta.trim() !== "") {
-      betas.add(beta.trim());
-    }
-  }
-
-  return [...betas].filter((beta) => withThreads || !beta.startsWith(threadsBetaPrefix)).join(",");
+  return [...betas].filter((beta) => withThreads || !beta.startsWith(threadsBetaPrefix));
 }
 
 function turnHeaders(
@@ -216,7 +218,7 @@ function mirrorHeaders(
 ): void {
   const captured = tracedHeaders(identity, session);
 
-  const betas = betaHeader(captured, headers, context.turns?.threads !== false);
+  const betas = mergedBetas(captured, headers, context.turns?.threads !== false);
 
   const stale = Array.from(headers.keys()).filter(
     (name) => name.startsWith("x-stainless-") && !captured.has(name),
@@ -230,7 +232,10 @@ function mirrorHeaders(
     headers.set(name, value);
   }
 
-  headers.set("anthropic-beta", betas);
+  headers.set(
+    "anthropic-beta",
+    (context.main ? withInteractiveBetas(betas, identity.interactiveBetas) : betas).join(","),
+  );
   headers.delete("content-length");
   turnHeaders(headers, identity, session, context);
 }
@@ -242,7 +247,7 @@ function cliSystem(payload: Payload, identity: ClaudeIdentity): unknown[] {
     throw new Error("Pi's original Anthropic OAuth identity prompt changed. Request blocked.");
   }
 
-  return [{ ...first, text: identity.profile.identityPrompt }, ...rest];
+  return [first, ...rest];
 }
 
 function bodyParts(payload: Payload, identity: ClaudeIdentity, plan: ThreadPlan): ThreadState {

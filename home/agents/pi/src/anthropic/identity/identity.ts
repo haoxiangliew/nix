@@ -16,12 +16,13 @@ import {
   cachedOutcome,
   errorMessage,
 } from "../../lib/core/index.ts";
-import { isUuid } from "../fields.ts";
+import { betaList, isUuid } from "../fields.ts";
 import { billingFilePath, fileStamp } from "../files.ts";
 import { validateCliChecksum } from "../signer/index.ts";
 import { attributionFields } from "./attribution-fields.ts";
 import { needsSavedFeatures, readProbeFlags } from "./flags.ts";
 import { claudeHome, type ClaudeHome } from "./home.ts";
+import { interactiveAttribution, withInteractiveBetas } from "./interactive.ts";
 import { discoverCliProfile, type CliProfile } from "./profile.ts";
 import { discoverTurnProfile } from "./turn-profile.ts";
 import { readTurnFormat, type TurnFormat } from "./turns.ts";
@@ -59,6 +60,18 @@ const Source = Type.Object({
     checksumDigits: Count,
   }),
   piPrompt: Text,
+  entrypoint: Text,
+  turnOrigin: Text,
+  entrypointField: Text,
+  turnOriginField: Text,
+  interactiveBetas: Type.Array(
+    Type.Object({
+      beta: Text,
+      anchor: Text,
+      placement: Type.Union([Type.Literal("before"), Type.Literal("after")]),
+    }),
+  ),
+  userAgentPrefix: Text,
   runtimePath: Text,
   runtimeStamp: Text,
   profilePath: Text,
@@ -111,7 +124,7 @@ async function readAccount(token: string, signal?: AbortSignal): Promise<Billing
 }
 
 const ProbeBody = Type.Object({
-  system: Type.Array(Type.Object({ type: Type.Literal("text"), text: Text }), { minItems: 1 }),
+  system: Type.Array(Type.Object({ type: Type.Literal("text"), text: Text }), { minItems: 2 }),
   messages: Type.Array(
     Type.Object({
       role: Text,
@@ -129,9 +142,26 @@ export type Fingerprint = Pick<
 >;
 
 export type ScannedIdentity = Fingerprint &
-  Pick<SourceIdentity, "prefix" | "profilePath" | "origin" | "piPrompt">;
+  Pick<
+    SourceIdentity,
+    | "prefix"
+    | "profilePath"
+    | "origin"
+    | "piPrompt"
+    | "entrypoint"
+    | "turnOrigin"
+    | "entrypointField"
+    | "turnOriginField"
+    | "interactiveBetas"
+    | "userAgentPrefix"
+  >;
 
-export function probeAttribution(serialized: string, prompt: string): string {
+export interface ProbeIdentity {
+  readonly attribution: string;
+  readonly prompt: string;
+}
+
+export function probeIdentity(serialized: string, prompt: string): ProbeIdentity {
   const body: unknown = JSON.parse(serialized);
 
   if (!Value.Check(ProbeBody, body)) {
@@ -142,7 +172,7 @@ export function probeAttribution(serialized: string, prompt: string): string {
     throw new Error("Claude CLI did not send the supplied fingerprint probe. Request blocked.");
   }
 
-  return body.system[0]!.text;
+  return { attribution: body.system[0]!.text, prompt: body.system[1]!.text };
 }
 
 export function requestFingerprint(
@@ -174,6 +204,7 @@ function scanHash(): string {
     "./identity.ts",
     "./scan.ts",
     "./attribution-fields.ts",
+    "./interactive.ts",
     "./compiled.ts",
     "../files.ts",
     "../signer/index.ts",
@@ -244,6 +275,21 @@ function verifyProfile(identity: SourceIdentity, profile: CliProfile): void {
     throw new Error("Claude CLI OAuth profile identity is incomplete. Request blocked.");
   }
 
+  const fields = attributionFields(profile.attributionText, identity.prefix);
+  const printed = fields.get(identity.entrypointField);
+
+  if (
+    printed === undefined ||
+    profile.identityPrompt === identity.piPrompt ||
+    profile.headers["user-agent"] !== `${identity.userAgentPrefix}${printed})`
+  ) {
+    throw new Error("Claude CLI print identity changed. Request blocked.");
+  }
+
+  // Both throw unless the probe has the print values and beta anchors that requests need.
+  interactiveAttribution(fields, identity);
+  withInteractiveBetas(betaList(profile.headers["anthropic-beta"]), identity.interactiveBetas);
+
   if (!validateCliChecksum(profile.rawBody, identity.signer)) {
     throw new Error("Claude CLI signer doesn't match its captured request. Request blocked.");
   }
@@ -253,7 +299,7 @@ function verifyProfile(identity: SourceIdentity, profile: CliProfile): void {
 }
 
 function verifyFingerprint(identity: SourceIdentity, profile: CliProfile): void {
-  const attribution = probeAttribution(profile.rawBody, profile.probePrompt);
+  const { attribution } = probeIdentity(profile.rawBody, profile.probePrompt);
 
   // The CLI hashes the prompt before adding system reminders.
   const expected = cliVersion(profile.probePrompt, identity);

@@ -207,14 +207,13 @@ export function inheritedEnvironment(removed: readonly string[] = []) {
 
 function probeEnvironment(origin: string, added: Readonly<Record<string, string>>) {
   return {
-    ...inheritedEnvironment(proxyVariables),
+    // An inherited entry point changes the user agent. Let --print choose its own.
+    ...inheritedEnvironment([...proxyVariables, "CLAUDE_CODE_ENTRYPOINT"]),
     ANTHROPIC_BASE_URL: origin,
     NO_PROXY: "127.0.0.1,localhost",
     no_proxy: "127.0.0.1,localhost",
     // The CLI sends billing metadata only to first-party URLs.
     _CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL: "1",
-    // Let --print set the entry point. An inherited value changes the user agent.
-    CLAUDE_CODE_ENTRYPOINT: "sdk-cli",
     // Keep temporary runs out of the CLI memory directory.
     CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
     ...added,
