@@ -74,20 +74,30 @@ While pi is working:
 
 ### `fast/`
 
+Supports `anthropic`, `openai`, `openai-codex` and `fluidstack`.
+
 | Command                 | Effect                                                                                 |
 | ----------------------- | -------------------------------------------------------------------------------------- |
 | `/fast`                 | Choose a speed. Enter applies it to the session. Ctrl+S saves it as the model default. |
 | `/fast off`             | Use standard speed.                                                                    |
-| `/fast on`              | Use Anthropic fast mode or Codex priority.                                             |
-| `/fast ultrafast`       | Use Codex ultrafast where offered, fast elsewhere.                                     |
+| `/fast on`              | Use Anthropic fast mode or OpenAI priority.                                            |
+| `/fast ultrafast`       | Use OpenAI ultrafast where offered, fast elsewhere.                                    |
 | `--fast`, `--ultrafast` | Set the startup speed.                                                                 |
 
 | Key                            | Default                  | Meaning                                       |
 | ------------------------------ | ------------------------ | --------------------------------------------- |
 | `fast.beta`                    | `"fast-mode-2026-02-01"` | `anthropic-beta` header for fast mode         |
 | `fast.costMultiplier`          | `2`                      | Price multiple for Anthropic fast replies     |
-| `fast.ultrafastCostMultiplier` | `6`                      | Price multiple for ultrafast Codex replies    |
+| `fast.ultrafastCostMultiplier` | `6`                      | Price multiple for ultrafast OpenAI replies   |
 | `fastMode`                     | `{}`                     | Speed by `provider/id`. Omit a model for off. |
+
+### `fluidctl/`
+
+Claude, OpenAI and Gemini models from Fluidstack's LLM gateway, as `fluidstack/<model>`.
+
+| Command             | Effect                                                              |
+| ------------------- | ------------------------------------------------------------------- |
+| `/login fluidstack` | Sign in with Okta. Over SSH, paste the address the browser ends on. |
 
 ### `herdr/` and `rex/`
 

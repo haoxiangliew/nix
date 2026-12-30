@@ -813,6 +813,7 @@ in
           "fast" = ./pi/src/fast;
           "openai" = ./pi/src/openai;
           "anthropic" = ./pi/src/anthropic;
+          "fluidctl" = ./pi/src/fluidctl;
           "statusline.ts" = ./pi/src/statusline.ts;
           "skill-mention.ts" = ./pi/src/skill-mention.ts;
           "editor.ts" = ./pi/src/editor.ts;

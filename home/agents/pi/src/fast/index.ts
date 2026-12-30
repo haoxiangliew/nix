@@ -27,6 +27,7 @@ import {
   modelKey,
   saveSetting,
 } from "../lib/core/index.ts";
+import { apiSpeeds } from "./api-speeds.ts";
 import { speedSwitch, type SpeedSwitch } from "./speed-switch.ts";
 
 const Config = Type.Object(
@@ -78,7 +79,7 @@ const AnthropicSpeed = Type.Object({
   message: Type.Object({ usage: Type.Object({ speed: Type.String() }) }),
 });
 
-// "anthropic" is Anthropic's fast mode. The others are Codex service tiers.
+// "anthropic" is Anthropic's fast mode. The others are OpenAI service tiers.
 type Tier = "anthropic" | "priority" | "ultrafast";
 
 type Catalog = (ctx: ExtensionContext, model: Model<Api>) => Promise<CodexModels>;
@@ -131,8 +132,12 @@ function unavailable(model: Model<Api> | undefined): string | undefined {
   return model && anthropicNotes.get(modelKey(model));
 }
 
-function failureNote(model: Model<Api> | undefined): string {
-  return model?.provider === "anthropic" ? "Claude Code check failed" : "catalog failed";
+function failureNote(ctx: ExtensionContext): string {
+  const { model } = ctx;
+
+  return model?.provider === "anthropic" && !usesApi(ctx, model)
+    ? "Claude Code check failed"
+    : "catalog failed";
 }
 
 function setNote(model: Model<Api>, note: string | undefined): void {
@@ -144,12 +149,6 @@ function setNote(model: Model<Api>, note: string | undefined): void {
 }
 
 async function anthropicTier(ctx: ExtensionContext, model: Model<Api>): Promise<Tier | undefined> {
-  if (!ctx.modelRegistry.isUsingOAuth(model)) {
-    setNote(model, "needs an OAuth login");
-
-    return undefined;
-  }
-
   const lookup = globalThis.anthropicFastLookup;
 
   if (lookup === undefined) {
@@ -161,6 +160,33 @@ async function anthropicTier(ctx: ExtensionContext, model: Model<Api>): Promise<
   setNote(model, reason && REASONS[reason]);
 
   return supported ? "anthropic" : undefined;
+}
+
+// The fluidstack login is OAuth, but its gateway uses API accounts.
+function usesApi(ctx: ExtensionContext, model: Model<Api>): boolean {
+  return (
+    model.provider === "fluidstack" ||
+    (["anthropic", "openai"].includes(model.provider) && !ctx.modelRegistry.isUsingOAuth(model))
+  );
+}
+
+async function apiTier({ api, id }: Model<Api>, speed: Speed): Promise<Tier | undefined> {
+  if (api !== "anthropic-messages" && api !== "openai-responses") {
+    return undefined;
+  }
+
+  const upstream = api === "anthropic-messages" ? "anthropic" : "openai";
+  const speeds = (await apiSpeeds(upstream)).get(id);
+
+  if (!speeds?.has("fast")) {
+    return undefined;
+  }
+
+  if (upstream === "anthropic") {
+    return "anthropic";
+  }
+
+  return speed === "ultrafast" && speeds.has("ultrafast") ? "ultrafast" : "priority";
 }
 
 const NEXT: Record<Speed, Speed> = { off: "fast", fast: "ultrafast", ultrafast: "off" };
@@ -192,6 +218,12 @@ async function tierFor(
 
   if (speed === "off" || model === undefined) {
     return undefined;
+  }
+
+  if (usesApi(ctx, model)) {
+    setNote(model, undefined);
+
+    return apiTier(model, speed);
   }
 
   if (model.provider === "anthropic") {
@@ -338,18 +370,13 @@ function optionLine(
   return `${cursor}${check}${label}${fallback}${badge}`;
 }
 
-function supportNote(
-  theme: Theme,
-  speeds: Speeds,
-  failed: boolean,
-  model: Model<Api> | undefined,
-): string {
+function supportNote(theme: Theme, speeds: Speeds, failed: boolean, ctx: ExtensionContext): string {
   if (failed) {
-    return theme.fg("error", ` (${failureNote(model)})`);
+    return theme.fg("error", ` (${failureNote(ctx)})`);
   }
 
   return speeds.fast === undefined
-    ? theme.fg("warning", ` (${unavailable(model) ?? "unsupported"})`)
+    ? theme.fg("warning", ` (${unavailable(ctx.model) ?? "unsupported"})`)
     : "";
 }
 
@@ -423,7 +450,7 @@ function pick(
 
     const container = pickerFrame(
       ctx,
-      supportNote(theme, speeds, failed, ctx.model),
+      supportNote(theme, speeds, failed, ctx),
       theme,
       list,
       keybindings,
@@ -682,7 +709,7 @@ export default function (pi: ExtensionAPI) {
     } catch (error) {
       // Pi reports the rethrown error. The status shows that this speed has no tier.
       if (update === updates) {
-        ctx.ui.setStatus("fast", theme.fg("error", `${speed} (${failureNote(ctx.model)})`));
+        ctx.ui.setStatus("fast", theme.fg("error", `${speed} (${failureNote(ctx)})`));
       }
 
       throw error;
