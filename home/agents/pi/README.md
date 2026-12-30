@@ -220,7 +220,7 @@ Type `$name` anywhere in a prompt to load a skill.
 
 ### `statusline.ts`
 
-`statusline.segments` takes up to two groups. Default:
+`statusline.segments` sets the items on each line. Default:
 
 ```nix
 statusline.segments = [

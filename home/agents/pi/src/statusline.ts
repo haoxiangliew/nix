@@ -31,15 +31,12 @@ const USAGE = ["context", "cost", "tokens", "speed"] as const;
 
 const SEGMENTS = [...SESSION, ...USAGE] as const;
 
-const MAX_LINES = 2;
-
 // A new message resets the token counts. The lines must not rejoin when that happens.
 const REJOIN_MARGIN = 12;
 
 const Config = Type.Object(
   {
     segments: Type.Array(Type.Array(Type.Enum(SEGMENTS), { uniqueItems: true }), {
-      maxItems: MAX_LINES,
       default: [[...SESSION], [...USAGE]],
     }),
   },
@@ -60,7 +57,7 @@ function wrapParts(parts: string[], separator: string, width: number): string[] 
     const line = lines.at(-1);
     const joined = line === undefined ? part : line + separator + part;
 
-    if (line === undefined || (visibleWidth(joined) > width && lines.length < MAX_LINES)) {
+    if (line === undefined || visibleWidth(joined) > width) {
       lines.push(part);
     } else {
       lines[lines.length - 1] = joined;
