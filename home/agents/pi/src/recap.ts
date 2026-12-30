@@ -35,7 +35,7 @@ const MAX_NEXT_CHARACTERS = 200;
 
 const MAX_COLUMNS = 100;
 
-const MARGIN = "  ";
+const MARGIN = " ";
 
 const PROMPT = codexPrompt("recap");
 
