@@ -6,9 +6,9 @@
       "name": "pi-extensions",
       "dependencies": {
         "@anthropic-ai/claude-agent-sdk": "0.3.358",
-        "@gotgenes/pi-permission-system": "58.1.1",
-        "@gotgenes/pi-subagents": "27.0.1",
-        "iced-x86": "1.22.0",
+        "@gotgenes/pi-permission-system": "58.1.3",
+        "@gotgenes/pi-subagents": "28.0.0",
+        "iced-x86": "1.23.0",
       },
       "devDependencies": {
         "@earendil-works/pi-ai": "1.12.0",
@@ -157,9 +157,9 @@
 
     "@google/genai": ["@google/genai@3.6.1", "", { "dependencies": { "google-auth-library": "^10.3.0", "p-retry": "^4.6.2", "protobufjs": "^7.6.5", "ws": "^8.21.0" }, "peerDependencies": { "@modelcontextprotocol/sdk": "^1.25.2" }, "optionalPeers": ["@modelcontextprotocol/sdk"] }, "sha512-DQIkZkl+VoZc+RUSaJ41vRuywjQDpP0t/oUf5/ddQhNW6JsPjVULW2EgHmuJ1mrr6ACtrmUdPlqtNXF1yfKySg=="],
 
-    "@gotgenes/pi-permission-system": ["@gotgenes/pi-permission-system@58.1.1", "", { "dependencies": { "jsonc-parser": "^3.3.1", "tree-sitter-bash": "^0.25.1", "web-tree-sitter": "^0.26.9", "yaml": "2.9.0", "zod": "^4.6.7" }, "peerDependencies": { "@earendil-works/pi-coding-agent": ">=1.0.0", "@earendil-works/pi-tui": ">=1.0.0" } }, "sha512-o9vf4HEUwFlKwgGv8U78Oqil5IXjy+Uf6bb1ifbQMc68A8aeADfKusQAhb+etEOAU9aKbn13Ri0koj2gW/gexQ=="],
+    "@gotgenes/pi-permission-system": ["@gotgenes/pi-permission-system@58.1.3", "", { "dependencies": { "jsonc-parser": "^3.3.1", "tree-sitter-bash": "^0.25.1", "web-tree-sitter": "^0.26.9", "yaml": "2.9.0", "zod": "^4.6.7" }, "peerDependencies": { "@earendil-works/pi-coding-agent": ">=1.0.0", "@earendil-works/pi-tui": ">=1.0.0" } }, "sha512-k0Y8IEpkluicdk4/e1EcwVgvZsns1cpg4Gzc7yVWkuO3y/sbfc4uAvr8AaCiOLk3cns87ukTOUGF3fwJF/N9QA=="],
 
-    "@gotgenes/pi-subagents": ["@gotgenes/pi-subagents@27.0.1", "", { "peerDependencies": { "@earendil-works/pi-ai": ">=1.0.0", "@earendil-works/pi-coding-agent": ">=1.0.0", "@earendil-works/pi-tui": ">=1.0.0", "typebox": "*" } }, "sha512-0zpW7MtIKAfrVAw9viyCugwTkuXpI2bN5IX6gHZfyE5dvVu+XN9SKryzUIMRG0ZlYhafObPr9b8M4Y4d+kSxpg=="],
+    "@gotgenes/pi-subagents": ["@gotgenes/pi-subagents@28.0.0", "", { "peerDependencies": { "@earendil-works/pi-ai": ">=1.0.0", "@earendil-works/pi-coding-agent": ">=1.0.0", "@earendil-works/pi-tui": ">=1.0.0", "typebox": "*" } }, "sha512-gCtiyvhn0CxO49fQp3bklOx6cyNKAaeHL6mlRx+VXW3Fr/gXTZFKa/yxsW2x7edQrUMn7lAOn7r7XnsaDK2B0w=="],
 
     "@henrygd/queue": ["@henrygd/queue@1.2.1", "", {}, "sha512-7cwj1aGKw/QROMIXBMZYLketKkFmeiEXyGu0EmnRkH4B8jPK/3nyubEAs3NbYpF3svT3qoJuKAR3JBp5mJAmQw=="],
 
@@ -445,7 +445,7 @@
 
     "https-proxy-agent": ["https-proxy-agent@9.1.0", "", { "dependencies": { "agent-base": "9.0.0", "debug": "^4.3.4", "proxy-agent-negotiate": "1.1.0" } }, "sha512-ag87y7cJJ9/3+GxFr8Oy4O5faDsGRGnBGsJj/YjOSsSx/5eadKLYTMPlzuR6obgoCDDm0abAAZitXXQkMOPSpA=="],
 
-    "iced-x86": ["iced-x86@1.22.0", "", {}, "sha512-xv7XecGLN1ByJ8fc5LzpolAIOtSmf7C/Qfflgx4NgTLOmHF9mjypAssQNMcNMTKvHmm1HHnwKEVOSmUjSxU/ew=="],
+    "iced-x86": ["iced-x86@1.23.0", "", {}, "sha512-tXNFXcldvJL4KFu1NINdKh3JgN8yl+9lDBQRZvdbn3uc5VFfBWPkpOAm4qpYONR6mgX2sr3dOAH0No3twII61A=="],
 
     "iconv-lite": ["iconv-lite@0.7.3", "", { "dependencies": { "safer-buffer": ">= 2.1.2 < 3.0.0" } }, "sha512-IKXpvIzjnC9XTAUbVBcMfGS0EPaIXtW6v+zr+RRp+hqULEpo0owZax6wyRwPOJbWbzjYspQwusTsfVr0ifh4uQ=="],
 
